@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -139,7 +140,17 @@ namespace hpl {
 		apResources->AddResourceDir(_W("core/shaders"),false);
 		apResources->AddResourceDir(_W("core/textures"),false);
 		apResources->AddResourceDir(_W("core/models"),false);
-		
+
+		// The core dirs must also be resolvable relative to the executable's
+		// data dir. A full conversion runs with its working directory set to
+		// the mod root, where no core dir exists.
+		{
+			tWString sDataDir = cString::AddSlashAtEndW(cString::To16Char(cPlatform::GetDataDir()));
+			apResources->AddResourceDir(sDataDir + _W("core/shaders"),false);
+			apResources->AddResourceDir(sDataDir + _W("core/textures"),false);
+			apResources->AddResourceDir(sDataDir + _W("core/models"),false);
+		}
+
 		////////////////////////////////////////////////
 		// LowLevel Init
 		if(alHplSetupFlags & eHplSetup_Screen)

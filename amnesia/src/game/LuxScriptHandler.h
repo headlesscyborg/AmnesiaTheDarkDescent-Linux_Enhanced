@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -134,6 +135,8 @@ private:
 	static void __stdcall SetSkyBoxActive(bool abActive);
 	static void __stdcall SetSkyBoxTexture(string& asTexture);
 	static void __stdcall SetSkyBoxColor(float afR, float afG, float afB, float afA);
+
+	static void __stdcall ShowScreenImage(string& asImageName, float afX, float afY, float afScale, bool abUseRelativeCoordinates, float afDuration, float afFadeIn, float afFadeOut);
 
 	static void __stdcall SetFogActive(bool abActive);
 	static void __stdcall SetFogColor(float afR, float afG, float afB, float afA);

@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -892,7 +893,7 @@ void cLuxPlayer::SetLampOil(float afX)
 void cLuxPlayer::AddHealth(float afX)
 {
 	if( (mfHealth >= 100 && afX>0) || mfHealth<0) return;
-	
+
 	mfHealth += afX;
 	if(mfHealth > 100) mfHealth = 100;
 

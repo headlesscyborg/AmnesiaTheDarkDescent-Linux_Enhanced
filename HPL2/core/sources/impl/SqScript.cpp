@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -25,6 +26,7 @@
 #include <stdio.h>
 #include "impl/scripthelper.h"
 #include "resources/BinaryBuffer.h"
+#include <string.h>
 #include "resources/Resources.h"
 
 namespace hpl {
@@ -36,6 +38,74 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 	#define kEncryptKey 0x4516FFDD
+
+	//-----------------------------------------------------------------------
+
+	/**
+	 * Resolves #include "file" directives by inlining the contents of the
+	 * referenced files. Includes are searched relative to the directory of
+	 * the file they appear in first and relative to the working directory
+	 * second. Recursion is supported with a depth cap.
+	 */
+	static tString ProcessIncludes(const tString& asSource, const tWString& asScriptPath, int alDepth)
+	{
+		const int lMaxDepth = 8;
+		if(alDepth >= lMaxDepth)
+			return asSource;
+
+		tString sOut;
+		sOut.reserve(asSource.size() + 1024);
+
+		size_t lPos = 0;
+		while(lPos < asSource.size())
+		{
+			size_t lLineEnd = asSource.find('\n', lPos);
+			size_t lNext = (lLineEnd == tString::npos) ? asSource.size() : lLineEnd + 1;
+			tString sLine = asSource.substr(lPos, lNext - lPos);
+
+			size_t lDir = sLine.find('#');
+			if(lDir != tString::npos)
+			{
+				bool bWs = true;
+				for(size_t i=0;i<lDir;++i)
+					if(sLine[i] != ' ' && sLine[i] != '\t' && sLine[i] != '\r') { bWs = false; break; }
+				if(bWs && sLine.compare(lDir, 8, "#include") == 0)
+				{
+					size_t lQ1 = sLine.find('"', lDir + 8);
+					size_t lQ2 = lQ1 == tString::npos ? tString::npos : sLine.find('"', lQ1 + 1);
+					if(lQ1 != tString::npos && lQ2 != tString::npos)
+					{
+						tString sIncName = sLine.substr(lQ1+1, lQ2-lQ1-1);
+						tWString sIncPath = cString::GetFilePathW(asScriptPath) + cString::To16Char(sIncName);
+						if(cPlatform::FileExists(sIncPath)==false)
+							sIncPath = cString::To16Char(sIncName);
+						if(cPlatform::FileExists(sIncPath))
+						{
+							FILE *pFile = cPlatform::OpenFile(sIncPath, _W("rb"));
+							if(pFile)
+							{
+								fseek(pFile,0,SEEK_END);
+								int lLen = (int)ftell(pFile);
+								rewind(pFile);
+								char *pBuff = new char[lLen];
+								fread(pBuff, lLen, 1, pFile);
+								fclose(pFile);
+								sOut += ProcessIncludes(tString(pBuff, lLen), sIncPath, alDepth+1);
+								delete [] pBuff;
+								lPos = lNext;
+								continue;
+							}
+						}
+						Error("Couldn't resolve script include '%s' in '%ls'!\n",
+								sIncName.c_str(), asScriptPath.c_str());
+					}
+				}
+			}
+			sOut += sLine;
+			lPos = lNext;
+		}
+		return sOut;
+	}
 
 	//-----------------------------------------------------------------------
 
@@ -95,6 +165,16 @@ namespace hpl {
 				Error("Couldn't load script '%s'!\n",asFileName.c_str());
 				return false;
 			}
+
+			/////////////////////////////////
+			// Resolve #include "file.hps" directives by inlining the referenced
+			// files. Includes are searched relative to the script's own
+			// directory first and then relative to the working directory.
+			tString sProcessedSource = ProcessIncludes(tString(pCharBuffer, lLength), asFileName, 0);
+			hplDeleteArray(pCharBuffer);
+			lLength = (int)sProcessedSource.size();
+			pCharBuffer = hplNewArray(char,lLength);
+			memcpy(pCharBuffer, sProcessedSource.c_str(), lLength);
 		}
 		/////////////////////////////////////
 		// Compressed load

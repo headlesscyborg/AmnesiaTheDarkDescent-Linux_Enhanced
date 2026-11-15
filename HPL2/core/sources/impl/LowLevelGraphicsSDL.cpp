@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -1082,6 +1083,48 @@ namespace hpl {
 	void cLowLevelGraphicsSDL::SwapBuffers()
 	{
 		;
+		//Debug frame dumping (HPL_GL_DUMP_FRAME=N, HPL_GL_DUMP_EVERY=N, HPL_GL_DUMP_PATH=file.ppm)
+		{
+			static int lDumpAtFrame = -2;
+			static int lDumpEvery = 0;
+			static unsigned int lFrameCounter = 0;
+			static tString sDumpPath;
+			if(lDumpAtFrame == -2)
+			{
+				const char *pEnv = getenv("HPL_GL_DUMP_FRAME");
+				lDumpAtFrame = pEnv ? atoi(pEnv) : -1;
+				pEnv = getenv("HPL_GL_DUMP_EVERY");
+				if(pEnv) lDumpEvery = atoi(pEnv);
+				pEnv = getenv("HPL_GL_DUMP_PATH");
+				sDumpPath = pEnv ? pEnv : "/tmp/gl_frame.ppm";
+			}
+			bool bDump = (lDumpAtFrame >= 0 && lFrameCounter == (unsigned int)lDumpAtFrame) ||
+						 (lDumpEvery > 0 && lFrameCounter % (unsigned int)lDumpEvery == 0);
+			if(bDump)
+			{
+				tString sPath = sDumpPath;
+				if(sPath.find('%') != tString::npos)
+				{
+					char sBuf[1024];
+					snprintf(sBuf, sizeof(sBuf), sPath.c_str(), lFrameCounter);
+					sPath = sBuf;
+				}
+				FILE *pFile = fopen(sPath.c_str(), "wb");
+				if(pFile)
+				{
+					int lW = mvScreenSize.x, lH = mvScreenSize.y;
+					unsigned char *pPixels = (unsigned char*)malloc(lW*lH*3);
+					glReadPixels(0, 0, lW, lH, GL_RGB, GL_UNSIGNED_BYTE, pPixels);
+					fprintf(pFile, "P6\n%d %d\n255\n", lW, lH);
+					for(int y=lH-1; y>=0; --y) //flip, GL is bottom-up
+						fwrite(pPixels + y*lW*3, 3, lW, pFile);
+					fclose(pFile);
+					free(pPixels);
+					Log("Frame dumped to '%s'\n", sPath.c_str());
+				}
+			}
+			++lFrameCounter;
+		}
 #if SDL_VERSION_ATLEAST(2, 0, 0)
         SDL_GL_SwapWindow(mpScreen);
 #else

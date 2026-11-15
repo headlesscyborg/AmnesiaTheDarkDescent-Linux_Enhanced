@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -137,10 +138,23 @@ void cLuxGlobalDataHandler::LoadScript()
 
 bool cLuxGlobalDataHandler::RecompileScript(tString *apOutput)
 {
+	tString sFile = gpBase->mpMapHandler->GetMapFolder() + "global.hps";
+
+	//A missing global script is not an error - it should not abort the
+	//whole map reload.
+	if(gpBase->mpEngine->GetResources()->GetFileSearcher()->GetFilePath(sFile)==_W(""))
+	{
+		if(mpScript)
+		{
+			gpBase->mpEngine->GetResources()->GetScriptManager()->Destroy(mpScript);
+			mpScript = NULL;
+		}
+		return true;
+	}
+
 	if(mpScript)
 		gpBase->mpEngine->GetResources()->GetScriptManager()->Destroy(mpScript);
 
-	tString sFile = gpBase->mpMapHandler->GetMapFolder() + "global.hps";
 	mpScript = gpBase->mpEngine->GetResources()->GetScriptManager()->CreateScript(sFile, apOutput);
 
 	return mpScript != NULL;

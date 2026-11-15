@@ -1,3 +1,4 @@
+# Modified 2026 for the unofficial Linux fork - see README.md
 cmake_minimum_required (VERSION 2.8.11)
 project(HPL2)
 
@@ -8,6 +9,12 @@ set(HPL2_VERSION_MAJOR 2)
 set(HPL2_VERSION_MINOR 0)
 if(IS_APPLE_64)
     set(BIN_LIBROOT "${PLATFORM_PREFIX}64")
+elseif(LINUX)
+    if(CMAKE_SIZEOF_VOID_P MATCHES "8" AND NOT(FORCE32))
+        set(BIN_LIBROOT "linux/lib64")
+    else()
+        set(BIN_LIBROOT "linux/lib")
+    endif()
 else()
     set(BIN_LIBROOT ${PLATFORM_PREFIX})
 endif()
@@ -34,11 +41,21 @@ IF(APPLE)
         SET(PRIVATE_LIB_SUFFIX "lib/macosx")
     endif()
 ELSEIF(LINUX)
-    SET(PRIVATE_LIB_SUFFIX "lib/linux")
-    SET(PRIVATE_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../dependencies CACHE PATH "")
+    if(CMAKE_SIZEOF_VOID_P MATCHES "8" AND NOT(FORCE32))
+        SET(PRIVATE_LIB_SUFFIX "lib/linux/lib64")
+    else()
+        SET(PRIVATE_LIB_SUFFIX "lib/linux/lib")
+    endif()
+    # With USE_SYSTEM_LIBS the private lib dir is left unset so that
+    # OALWrapper resolves SDL2/OpenAL/ogg/vorbis via find_package()
+    # (needed for e.g. Wayland support through a modern system SDL2).
+    if(NOT USE_SYSTEM_LIBS)
+        SET(PRIVATE_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../dependencies CACHE PATH "")
+    endif()
 ENDIF()
 
 OPTION(USE_SDL2 "Use SDL2 instead of SDL1.2" ON)
+OPTION(BUILD_TOOLS "Build the HPL2 tools" OFF)
 
 add_subdirectory(../dependencies/OALWrapper OALWrapper)
 
@@ -54,8 +71,25 @@ set(HPL2_INCLUDES
     PUBLIC include
     #Important that this is before dependencies so the correct OpenAL headers are used
     PRIVATE ${OALWRAPPER_INCLUDE_DIR}
+    PRIVATE ../dependencies/sources/ufbx
     PUBLIC ../dependencies/include
 )
+
+if(USE_SYSTEM_LIBS AND LINUX)
+    # Use system SDL2/OpenAL headers instead of the bundled ones so that
+    # the headers match the libraries being linked.
+    find_package(SDL2 REQUIRED)
+    find_package(OpenAL REQUIRED)
+    if(NOT SDL_INCLUDE_DIR)
+        set(SDL_INCLUDE_DIR ${SDL2_INCLUDE_DIRS})
+    endif()
+    # Must come before ../dependencies/include so bundled SDL2/AL headers
+    # do not shadow the system ones.
+    list(INSERT HPL2_INCLUDES 0
+        PUBLIC ${SDL_INCLUDE_DIR}
+        PUBLIC ${OPENAL_INCLUDE_DIR}
+    )
+endif()
 
 IF(LINUX)
     add_library(binreloc STATIC ../dependencies/sources/binreloc/binreloc.c)
@@ -151,8 +185,10 @@ file(GLOB impl_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     sources/impl/MeshLoaderColladaHelpers.cpp
     sources/impl/MeshLoaderColladaLoader.cpp
     sources/impl/MeshLoaderMSH.cpp
-    sources/impl/MeshLoaderFBX.cpp
 )
+
+list(APPEND impl_sources sources/impl/MeshLoaderFBX.cpp)
+list(APPEND impl_sources ../dependencies/sources/ufbx/ufbx.c)
 
 IF(APPLE)
     LIST(APPEND impl_sources
@@ -239,7 +275,6 @@ source_group("Platform" REGULAR_EXPRESSION "\\/impl\\/Platform.+")
 
 FindPrebuiltLibrary(NEWTON_LIBRARY Newton)
 FindPrebuiltLibrary(ANGELSCRIPT_LIBRARY angelscript)
-FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2012.2-static)
 FindPrebuiltLibrary(GLEW_LIBRARY GLEW)
 FindPrebuiltLibrary(THEORA_LIBRARY theora)
 FindPrebuiltLibrary(DEVIL_LIBRARY IL)
@@ -344,7 +379,11 @@ FUNCTION(AddTestTarget target_name)
     )
 ENDFUNCTION()
 
-add_subdirectory(../tests tests)
-add_subdirectory(../tools tools)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../tests/CMakeLists.txt)
+    add_subdirectory(../tests tests)
+endif()
+if(BUILD_TOOLS)
+    add_subdirectory(../tools tools)
+endif()
 
 

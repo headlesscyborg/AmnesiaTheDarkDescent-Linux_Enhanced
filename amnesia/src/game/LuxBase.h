@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -41,6 +42,7 @@ class cLuxHelpFuncs;
 class cLuxEffectRenderer;
 class cLuxMusicHandler;
 class cLuxMessageHandler;
+class cLuxScreenImageHandler;
 class cLuxJournal;
 class cLuxCompletionCountHandler;
 class cLuxGlobalDataHandler;
@@ -108,6 +110,7 @@ public:
 	 * NOTE: Should be called from a copied object, NEVER from one in the Custom Story List window!!
 	 */
 	bool StartGame();
+	bool StartGameAsConversion();
 
 	tWString msName;
 	tWString msAuthor;
@@ -120,6 +123,16 @@ public:
 
 	tString msExtraLangFilePrefix;
 	tString msDefaultExtraLanguage;
+
+	///////////////////////////////
+	// InitCfgFile overrides (used by mods, all paths relative to story root)
+	tString msInitCfgFile;
+	tString msResourceConfigPath;
+	tString msMaterialConfigPath;
+	tString msBaseLanguageFolder;
+	tString msGameLanguageFolder;
+	tString msDefaultBaseLanguage;
+	tString msDefaultGameLanguage;
 };
 
 typedef std::vector<cLuxCustomStorySettings*> tCustomStorySettingsVec;
@@ -230,6 +243,7 @@ public:
 	cLuxPlayer *mpPlayer;
 	cLuxMusicHandler *mpMusicHandler;
 	cLuxMessageHandler *mpMessageHandler;
+	cLuxScreenImageHandler *mpScreenImageHandler;
 	cLuxJournal *mpJournal;
 	cLuxCompletionCountHandler *mpCompletionCountHandler;
 	cLuxGlobalDataHandler *mpGlobalDataHandler;
@@ -290,6 +304,9 @@ public:
 	tString msGameLanguageFolder;
 
 	tString msCustomStoryPath;
+	tString msModsPath;
+	tString msWorkshopPath;
+	bool mbShowLocalCustomStoriesOnly;
 
 	tString msCurrentLanguage;
 

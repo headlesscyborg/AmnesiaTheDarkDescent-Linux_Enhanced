@@ -1,6 +1,8 @@
+# Modified 2026 for the unofficial Linux fork - see README.md
 ### setup options
 option(FULL_WARNINGS "Enable full warnings" OFF)
 option(FORCE32 "Force a 32bit compile on 64bit" OFF)
+option(USE_SYSTEM_LIBS "Link against system SDL2/OpenAL/GLEW instead of the bundled ones" OFF)
 
 # this adds the build directory to the include path automatically
 set(CMAKE_INCLUDE_CURRENT_DIR ON)

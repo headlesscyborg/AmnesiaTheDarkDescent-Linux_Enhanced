@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -122,7 +123,8 @@ namespace hpl {
 				if(lNumOfImages > 1 || lNumOfMipMaps > 1)
 				{
 					ilBindImage(lImageId); // For some reason this is needed....
-					if(lNumOfImages > 1)	ilActiveImage(image);
+					if(lCubeFlags != 0)		ilActiveFace(image);
+					else if(lNumOfImages > 1)	ilActiveImage(image);
 					if(lNumOfMipMaps > 1)	ilActiveMipmap(mip);
 				}
 
@@ -153,7 +155,8 @@ namespace hpl {
 				if(lNumOfImages > 1 || lNumOfMipMaps > 1)
 				{
 					ilBindImage(lImageId); // For some reason this is needed....
-					if(lNumOfImages > 1)	ilActiveImage(image);
+					if(lCubeFlags != 0)		ilActiveFace(image);
+					else if(lNumOfImages > 1)	ilActiveImage(image);
 					if(lNumOfMipMaps > 1)	ilActiveMipmap(mip);
 				}
 

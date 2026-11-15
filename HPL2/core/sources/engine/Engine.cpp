@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -199,6 +200,7 @@ namespace hpl {
 
 		//Set up variables
 		mbWaitIfAppOutOfFocus = false;
+		mbInputFocusHasBeenHeld = false;
 
 		mbApplicationHasInputFocus = false;
 		mbApplicationHasMouseFocus = false;
@@ -828,9 +830,15 @@ namespace hpl {
 		iLowLevelGraphics *pllGfx = mpGraphics->GetLowLevel();
 		while(	pllGfx->GetWindowInputFocus()==false)
 		{
+			//A window that has never had focus is not "out of focus". Some
+			//backends (e.g. Wayland) only map and focus a window after the
+			//first frame is presented, so waiting here would deadlock the
+			//game before it ever becomes visible.
+			if(mbInputFocusHasBeenHeld==false) return;
 			cPlatform::Sleep(100);
 			mpInput->Update(1.0f/10.0f);
 		}
+		mbInputFocusHasBeenHeld = true;
 	}
 
 	//-----------------------------------------------------------------------

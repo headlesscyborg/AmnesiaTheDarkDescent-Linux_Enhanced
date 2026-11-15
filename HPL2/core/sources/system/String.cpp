@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -53,6 +54,11 @@ namespace hpl {
 		tWString wsTemp;
 
 		size_t needed = mbstowcs(NULL,&asString[0],0);
+		// mbstowcs fails on characters the current locale cannot represent
+		// (e.g. any non-ASCII byte under the "C" locale); treat the input
+		// as UTF-8 in that case rather than resizing by (size_t)-1.
+		if (needed == (size_t)-1)
+			return UTF8ToWChar(asString);
 		wsTemp.resize(needed);
 		mbstowcs(&wsTemp[0],&asString[0],needed);
 
@@ -97,26 +103,26 @@ namespace hpl {
                 uTemp = pCur[0];
                 pCur+=1;
             }
-            else if ( (*pCur & 0xe0) == 0xc0 ) {
+            else if ( (*pCur & 0xe0) == 0xc0 && pCur+1 < pEnd ) {
                 uTemp = (pCur[0] & 0x1f) << 6 | 
                         (pCur[1] & 0x3f);
                 pCur+=2;
             }
-            else if ( (*pCur & 0xf0) == 0xe0 ) {
+            else if ( (*pCur & 0xf0) == 0xe0 && pCur+2 < pEnd ) {
                 uTemp = (pCur[0] & 0x0f) << 12 | 
                         (pCur[1] & 0x3f) << 6 | 
                         (pCur[2] & 0x3f);
                 pCur+=3;
             }
 #if SIZEOF_WCHAR == 4
-            else if ( (*pCur & 0xf8) == 0xf0 ) {
+            else if ( (*pCur & 0xf8) == 0xf0 && pCur+3 < pEnd ) {
                 uTemp = (pCur[0] & 0x07) << 18 | 
                         (pCur[1] & 0x3f) << 12 | 
                         (pCur[2] & 0x3f) << 6 | 
                         (pCur[3] & 0x3f);
                 pCur+=4;
             }
-            else if ( (*pCur & 0xfc) == 0xf8 ) {
+            else if ( (*pCur & 0xfc) == 0xf8 && pCur+4 < pEnd ) {
                 uTemp = (pCur[0] & 0x03) << 24 | 
                         (pCur[1] & 0x3f) << 18 | 
                         (pCur[2] & 0x3f) << 12 | 
@@ -124,7 +130,7 @@ namespace hpl {
                         (pCur[4] & 0x3f);
                 pCur+=5;
             }
-            else if ( (*pCur & 0xfe) == 0xfc ) {
+            else if ( (*pCur & 0xfe) == 0xfc && pCur+5 < pEnd ) {
                 uTemp = (pCur[0] & 0x01) << 30 | 
                         (pCur[1] & 0x3f) << 24 | 
                         (pCur[2] & 0x3f) << 18 | 
@@ -134,6 +140,11 @@ namespace hpl {
                 pCur+=6;
             }
 #endif
+            else {
+                // Invalid or truncated UTF-8 sequence: skip the byte
+                ++pCur;
+                continue;
+            }
             sTemp.push_back((wchar_t)uTemp);
         }
 

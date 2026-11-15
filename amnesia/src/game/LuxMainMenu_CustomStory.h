@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -87,6 +88,7 @@ private:
 	void OnSetActive(bool abX);
 
 	void PopulateStoryList();
+	void AddStoriesFromDir(const tWString& asPath, const tWString& asLabelSuffix);
 #ifdef USERDIR_RESOURCES
 	void PopulateUserDirStoryList();
 #endif
@@ -97,6 +99,10 @@ private:
 	cVector2f mvWindowSize;
 
 	cLuxMainMenu_CustomStory* mpStoryWindow;
+
+	tWStringSet msetAddedStoryDirs;
+
+	std::vector< std::pair<tWString, cLuxCustomStorySettings*> > mvPendingStoryItems;
 
 	////////////////////////
 	// Layout

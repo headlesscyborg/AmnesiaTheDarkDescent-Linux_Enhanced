@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -131,6 +132,7 @@ namespace hpl {
 
 		////////////////////////
 		// Set up defaults
+		mfStartDelay = 2.0f;
 		mfVolumeMul = 1;
 		mfVolumeFadeDest = 1;
 		mfVolumeFadeSpeed =0;
@@ -232,7 +234,14 @@ namespace hpl {
 		////////////////////////////////////////////
 		// Check if sound is done playing
 		// Put this last so sounds has a chance to be played! (updating volume of finished sound should not matter)
-		if(mpSound->IsPlaying()==false && mpSound->GetPaused()==false)
+		// A short grace period after creation makes sure a just started sound
+		// (e.g. a stream that is still buffering) is not removed right away.
+		if(mpSound->IsPlaying())
+			mfStartDelay = 0;
+		else if(mfStartDelay > 0)
+			mfStartDelay -= afTimeStep;
+
+		if(mfStartDelay<=0 && mpSound->IsPlaying()==false && mpSound->GetPaused()==false)
 		{
 			//Check if sound has been stopped because of priority override
 			if(	mpCallback &&

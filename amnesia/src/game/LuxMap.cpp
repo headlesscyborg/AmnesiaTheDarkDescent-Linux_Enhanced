@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -76,6 +77,7 @@ cLuxMap::cLuxMap(const tString& asName)
 	mpLatestAddedEntity = NULL;
 
 	mpScript = NULL;
+	mbScriptHasOnUpdate = false;
 
 	msLanternLitCallback = "";
 
@@ -126,6 +128,9 @@ cLuxMap::~cLuxMap()
 bool cLuxMap::LoadFromFile(const tString & asFile, bool abLoadEntities)
 {
 	msFileName = asFile;
+
+	//Name the map in any crash report produced while it loads.
+	cCrashContextScope crashContext("loading map", asFile.c_str());
 
 	gpBase->mpCurrentMapLoading = this;	
 
@@ -184,6 +189,8 @@ bool cLuxMap::LoadFromFile(const tString & asFile, bool abLoadEntities)
 
 			FatalError("Could not load script file '%s'!\n%s", sScriptFile.c_str(), sErrorMess.c_str());
 		}
+		else
+			mbScriptHasOnUpdate = mpScript->GetFuncHandle("OnUpdate") >= 0;
 	}
 	else
 	{
@@ -395,6 +402,11 @@ void cLuxMap::Update(float afTimeStep)
 	UpdateToBeDesotroyedEntities(true);
 
 	UpdateLampLightConnections(afTimeStep);
+
+	////////////////////////////////////
+	// Run per-frame script callback if the map script defines it
+	if(mpScript && mbScriptHasOnUpdate)
+		mpScript->Run("OnUpdate("+cString::ToString(afTimeStep, 6, true)+")");
 }
 
 //-----------------------------------------------------------------------
@@ -412,12 +424,15 @@ bool cLuxMap::RecompileScript(tString *apOutput)
 	if(mpScript)
 		mpEngine->GetResources()->GetScriptManager()->Destroy(mpScript);
 	mpScript = NULL;
+	mbScriptHasOnUpdate = false;
 
 	tString sScriptFile = cString::SetFileExt(msFileName,"hps");
 	if(gpBase->mpEngine->GetResources()->GetFileSearcher()->GetFilePath(sScriptFile)!=_W(""))
 	{
 		mpScript = mpEngine->GetResources()->GetScriptManager()->CreateScript(sScriptFile, apOutput);
-		
+
+		mbScriptHasOnUpdate = mpScript && mpScript->GetFuncHandle("OnUpdate") >= 0;
+
 		return mpScript != NULL;
 	}
 	else

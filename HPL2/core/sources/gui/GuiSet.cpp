@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -100,7 +101,7 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 	
 	bool cGuiRenderObjectCompare::operator()(	const cGuiRenderObject& aObjectA, 
-												const cGuiRenderObject& aObjectB)
+												const cGuiRenderObject& aObjectB) const
 	{
 		//Z
 		float fZA = aObjectA.mvPos.z;

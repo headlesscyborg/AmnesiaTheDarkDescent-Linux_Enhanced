@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -40,6 +41,7 @@
 #include "impl/LowLevelSystemSDL.h"
 #include "impl/SqScript.h"
 #include "system/Platform.h"
+#include "system/CrashHandler.h"
 
 #if USE_SDL2
 #include "SDL2/SDL.h"
@@ -202,6 +204,9 @@ namespace hpl {
 	void SetLogFile(const tWString &asFile)
 	{
 		gLogWriter.SetFileName(asFile);
+
+		//So a crash report can be appended to the same log.
+		SetCrashLogFile(asFile);
 	}
 
 	//-----------------------------------------------------------------------

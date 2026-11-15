@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -33,6 +34,7 @@
 #include "system/Mutex.h"
 #include "system/Platform.h"
 #include "system/SHA1.h"
+#include "system/CrashHandler.h"
 
 #include "input/Input.h"
 #include "input/InputDevice.h"

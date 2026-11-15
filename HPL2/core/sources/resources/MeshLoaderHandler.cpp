@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -22,6 +23,7 @@
 #include "resources/MeshLoader.h"
 #include "system/String.h"
 #include "system/LowLevelSystem.h"
+#include "system/Platform.h"
 #include "resources/Resources.h"
 #include "scene/Scene.h"
 
@@ -62,6 +64,18 @@ namespace hpl {
 		{
 				return pMeshLoader->LoadMesh(asFile,aFlags);
 		}
+
+		//No loader for this format (e.g. FBX when the FBX SDK is not available).
+		//Fall back to a compiled mesh (.msh) stored next to the source file.
+		tWString sAltFile = cString::SetFileExtW(asFile,_W("msh"));
+		if(sAltFile != asFile && cPlatform::FileExists(sAltFile))
+		{
+			pMeshLoader = static_cast<iMeshLoader*>(GetLoaderForFile(sAltFile));
+			if(pMeshLoader)
+			{
+				return pMeshLoader->LoadMesh(sAltFile,aFlags);
+			}
+		}
 		return NULL;
 	}
 
@@ -87,10 +101,19 @@ namespace hpl {
 		{
 				return pMeshLoader->LoadAnimation(asFile);
 		}
-		else
+
+		//No loader for this format (e.g. FBX when the FBX SDK is not available).
+		//Fall back to a compiled animation (.anm) stored next to the source file.
+		tWString sAltFile = cString::SetFileExtW(asFile,_W("anm"));
+		if(sAltFile != asFile && cPlatform::FileExists(sAltFile))
 		{
-			return NULL;
+			pMeshLoader = static_cast<iMeshLoader*>(GetLoaderForFile(sAltFile));
+			if(pMeshLoader)
+			{
+				return pMeshLoader->LoadAnimation(sAltFile);
+			}
 		}
+		return NULL;
 	}
 
 	//////////////////////////////////////////////////////////////////////////

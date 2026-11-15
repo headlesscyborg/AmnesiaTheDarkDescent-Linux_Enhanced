@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -145,6 +146,10 @@ namespace hpl {
 
 		bool mbStream;
 		bool mbStopDisabled;
+
+		// Grace period (in seconds) after the entry is created during which it
+		// is not removed even if the channel reports it is not playing yet.
+		float mfStartDelay;
 
 		iSoundEntryCallback *mpCallback;
 	};

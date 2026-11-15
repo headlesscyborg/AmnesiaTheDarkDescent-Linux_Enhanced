@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -411,8 +412,15 @@ void cLuxMapHandler::ChangeMap(const tString& asMapName, const tString& asStartP
 cLuxMap* cLuxMapHandler::LoadMap(const tString& asFileName, bool abLoadEntities)
 {
 	cLuxMap *pMap = hplNew( cLuxMap, ( FileToMapName(asFileName)) );
-	
-	pMap->LoadFromFile(msMapFolder+asFileName, abLoadEntities);
+
+	//asFileName may already start with the map folder (e.g. when a stored
+	//map file name is passed back for a reload), so strip it before
+	//prepending or the folder would pile up on every reload.
+	tString sFile = asFileName;
+	if(msMapFolder!="" && sFile.find(msMapFolder)==0)
+		sFile = sFile.substr(msMapFolder.length());
+
+	pMap->LoadFromFile(msMapFolder+sFile, abLoadEntities);
 
 	mlstMaps.push_back(pMap);
 

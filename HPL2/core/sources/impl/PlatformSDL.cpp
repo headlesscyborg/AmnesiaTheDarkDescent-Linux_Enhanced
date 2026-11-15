@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -85,9 +86,16 @@ namespace hpl {
 	{
 	#if SDL_VERSION_ATLEAST(2,0,0)
 		SDL_DisplayMode desktop;
-		SDL_GetDesktopDisplayMode(alDisplay, &desktop);
-		alWidth = desktop.w;
-		alHeight = desktop.h;
+		if(SDL_GetDesktopDisplayMode(alDisplay, &desktop)==0)
+		{
+			alWidth = desktop.w;
+			alHeight = desktop.h;
+		}
+		else
+		{
+			alWidth = 1024;
+			alHeight = 768;
+		}
 	#else
 		alWidth = 1024;
 		alHeight = 768;
@@ -105,13 +113,15 @@ namespace hpl {
         for (int d=0; d<ndisplays; ++d)
         {
             SDL_DisplayMode desktop;
-            SDL_GetDesktopDisplayMode(d, &desktop);
+            if (SDL_GetDesktopDisplayMode(d, &desktop)!=0)
+                continue;
 
             int nmodes = SDL_GetNumDisplayModes(d);
             for (int m = 0; m < nmodes; ++m)
             {
                 SDL_DisplayMode mode;
-                SDL_GetDisplayMode(d, m, &mode);
+                if (SDL_GetDisplayMode(d, m, &mode)!=0)
+                    continue;
 
                 if (SDL_BITSPERPIXEL(desktop.format) != (int)SDL_BITSPERPIXEL(mode.format))
                 {
@@ -146,7 +156,13 @@ namespace hpl {
 
     tWString cPlatform::GetDisplayName(int alDisplay)
     {
-        return cString::To16Char(SDL_GetDisplayName(alDisplay));
+        const char* sName = SDL_GetDisplayName(alDisplay);
+        // Some video drivers (e.g. Wayland) do not report a display name
+        if (sName==NULL)
+            return cString::ToStringW(alDisplay + 1);
+        // SDL strings are UTF-8: decode directly so the result does not
+        // depend on the locale mbstowcs() is run under.
+        return cString::UTF8ToWChar(sName);
     }
 
 #ifndef HPL_MINIMAL

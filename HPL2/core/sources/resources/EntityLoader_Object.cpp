@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -736,7 +737,7 @@ namespace hpl {
 			{
 				iEntity3D *pEntity = *it;
 
-				if(pEntity->GetEntityType() == "SubMesh" && mpMesh->GetSkeleton() == false && mpMesh->GetAnimationNum() > 0)
+				if(pEntity->GetEntityType() == "SubMesh" && mpMesh->GetSkeleton() == NULL && mpMesh->GetAnimationNum() > 0)
 				{
 					mbNodeAnimation = true;
 					continue;
@@ -933,7 +934,7 @@ namespace hpl {
 				//Attach
 				if(apEntityParent)
 				{
-					if(pEntity->GetEntityType() == "SubMesh" && mpMesh->GetSkeleton() == false && mpMesh->GetAnimationNum() > 0)
+					if(pEntity->GetEntityType() == "SubMesh" && mpMesh->GetSkeleton() == NULL && mpMesh->GetAnimationNum() > 0)
 					{
 						mbNodeAnimation = true;
 						continue;

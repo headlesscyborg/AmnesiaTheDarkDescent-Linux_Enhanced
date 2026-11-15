@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -23,6 +24,7 @@
 #include "resources/Resources.h"
 #include "system/Script.h"
 #include "system/LowLevelSystem.h"
+#include "system/CrashHandler.h"
 
 
 
@@ -73,6 +75,10 @@ namespace hpl {
 		
 		if(pScript==NULL && sPath!=_W(""))
 		{
+			//Script compilation is a common crash spot, so name the file
+			//in any crash report.
+			cCrashContextScope crashContext("compiling script", asNewName.c_str());
+
 			pScript = mpSystem->GetLowLevel()->CreateScript(asNewName);
 			
 			if(pScript->CreateFromFile(sPath, apCompileMessages)==false){

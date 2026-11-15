@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -33,6 +34,10 @@ cLuxBase* gpBase = NULL;
 
 int hplMain(const tString &asCommandline)
 {
+	//////////////////////////
+	// Report crashes with context and a backtrace instead of dying silently
+	SetupCrashHandler();
+
 	//////////////////////////
 	// Init BlackBox
 	#ifdef WIN32

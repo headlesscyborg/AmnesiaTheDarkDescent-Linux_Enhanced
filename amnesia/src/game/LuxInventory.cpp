@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -1326,10 +1327,23 @@ void cLuxInventory::RunScript(const tString& asCommand)
 
 bool cLuxInventory::RecompileScript(tString *apOutput)
 {
+	tString sFile = gpBase->mpMapHandler->GetMapFolder() + "inventory.hps";
+
+	//A missing inventory script is not an error (it is only logged as one
+	//on map load) - it should not abort the whole map reload.
+	if(gpBase->mpEngine->GetResources()->GetFileSearcher()->GetFilePath(sFile)==_W(""))
+	{
+		if(mpScript)
+		{
+			gpBase->mpEngine->GetResources()->GetScriptManager()->Destroy(mpScript);
+			mpScript = NULL;
+		}
+		return true;
+	}
+
 	if(mpScript)
 		gpBase->mpEngine->GetResources()->GetScriptManager()->Destroy(mpScript);
-	
-	tString sFile = gpBase->mpMapHandler->GetMapFolder() + "inventory.hps";
+
 	mpScript = gpBase->mpEngine->GetResources()->GetScriptManager()->CreateScript(sFile, apOutput);
 
 	return mpScript != NULL;

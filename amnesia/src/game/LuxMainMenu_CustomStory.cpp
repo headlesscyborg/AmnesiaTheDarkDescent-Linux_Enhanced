@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -22,6 +23,168 @@
 #include "LuxInputHandler.h"
 #include "LuxSaveHandler.h"
 #include "LuxProgressLogHandler.h"
+
+#include <stdlib.h>
+#include <stdio.h>
+#include <algorithm>
+
+//-----------------------------------------------------------------------
+
+// Steam app id of Amnesia: The Dark Descent
+static const int klSteamWorkshopAppId = 57300;
+
+//-----------------------------------------------------------------------
+
+/**
+ * Returns a canonical version of a folder path (symlinks resolved, trailing
+ * slash appended) so the same folder reached through different paths is only
+ * listed once.
+ */
+static tWString GetCanonicalFolderKey(const tWString &asPath)
+{
+	if(cPlatform::FolderExists(asPath))
+	{
+		tWString sFull = cPlatform::GetFullFilePath(asPath);
+		if(sFull.empty()==false)
+			return cString::AddSlashAtEndW(sFull);
+	}
+	return cString::AddSlashAtEndW(asPath);
+}
+
+/**
+ * Extracts quoted tokens from a VDF line.
+ */
+static void GetVdfLineTokens(const tString &asLine, std::vector<tString> &avTokens)
+{
+	size_t lPos = 0;
+	while(true)
+	{
+		size_t lQ1 = asLine.find('"', lPos);
+		if(lQ1 == tString::npos) break;
+		tString sToken;
+		size_t i = lQ1 + 1;
+		for(; i < asLine.size(); ++i)
+		{
+			if(asLine[i]=='\\' && i+1 < asLine.size()) { sToken += asLine[i+1]; ++i; continue; }
+			if(asLine[i]=='"') break;
+			sToken += asLine[i];
+		}
+		avTokens.push_back(sToken);
+		lPos = i + 1;
+		if(i >= asLine.size()) break;
+	}
+}
+
+/**
+ * Parses a Steam "libraryfolders.vdf" and appends every library root it
+ * contains to the list. Handles both the modern format ("path" entries)
+ * and the old one (numeric keys with the path as the value).
+ */
+static void AddSteamLibrariesFromVdf(const tWString &asVdfPath, tWStringList &alstLibs)
+{
+	FILE *pFile = cPlatform::OpenFile(asVdfPath, _W("rb"));
+	if(pFile==NULL) return;
+
+	fseek(pFile, 0, SEEK_END);
+	int lSize = (int)ftell(pFile);
+	rewind(pFile);
+	if(lSize > 0)
+	{
+		char *pBuff = hplNewArray(char, lSize+1);
+		fread(pBuff, lSize, 1, pFile);
+		pBuff[lSize] = 0;
+		tString sContents = pBuff;
+		hplDeleteArray(pBuff);
+
+		size_t lPos = 0;
+		while(lPos < sContents.size())
+		{
+			size_t lEnd = sContents.find('\n', lPos);
+			if(lEnd == tString::npos) lEnd = sContents.size();
+			tString sLine = sContents.substr(lPos, lEnd - lPos);
+
+			std::vector<tString> vTokens;
+			GetVdfLineTokens(sLine, vTokens);
+			if(vTokens.size() >= 2)
+			{
+				bool bIsPathEntry = vTokens[0]=="path";
+				if(!bIsPathEntry)
+				{
+					// Old format: a bare numeric key with a path value
+					bool bNumericKey = vTokens[0].empty()==false;
+					for(size_t i=0; i<vTokens[0].size(); ++i)
+						if(vTokens[0][i] < '0' || vTokens[0][i] > '9') { bNumericKey=false; break; }
+					bIsPathEntry = bNumericKey && vTokens[1].size() > 1 && vTokens[1][0]=='/';
+				}
+				if(bIsPathEntry)
+					alstLibs.push_back(cString::To16Char(vTokens[1]));
+			}
+			lPos = lEnd + 1;
+		}
+	}
+	fclose(pFile);
+}
+
+/**
+ * Returns every Steam library root that could hold Workshop content.
+ * Retail Amnesia 1.5 uses the Steamworks API for this; that SDK is not
+ * part of this source tree, so the Steam library folders are discovered
+ * on the file system instead (via libraryfolders.vdf, which Steam itself
+ * uses to remember additional install locations).
+ */
+static void GetSteamLibraryDirs(tWStringList &alstLibs)
+{
+#if defined(__linux__) || defined(__APPLE__)
+	const char *sHome = getenv("HOME");
+#if defined(__APPLE__)
+	if(sHome==NULL) return;
+	static const char* sRelRoots[] = {
+		"/Library/Application Support/Steam",
+	};
+#else
+	if(sHome==NULL) return;
+	static const char* sRelRoots[] = {
+		"/.steam/steam",
+		"/.steam/root",
+		"/.steam/debian-installation",
+		"/.local/share/Steam",
+		"/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+		"/snap/steam/common/.local/share/Steam",
+	};
+#endif
+	tWStringSet setSeen;
+	for(size_t i=0; i<sizeof(sRelRoots)/sizeof(sRelRoots[0]); ++i)
+	{
+		tWString sRoot = cString::To16Char(tString(sHome) + sRelRoots[i]);
+		if(cPlatform::FolderExists(sRoot + _W("/steamapps"))==false)
+			continue;
+
+		// The steam root itself is a library folder. Canonical paths are
+		// compared because the roots above are usually symlinks to the
+		// same dir (e.g. ~/.steam/steam -> ~/.local/share/Steam).
+		tWString sRootKey = GetCanonicalFolderKey(sRoot);
+		if(setSeen.count(sRootKey)==0)
+		{
+			setSeen.insert(sRootKey);
+			alstLibs.push_back(sRoot);
+		}
+		// Additional libraries registered by the user
+		tWStringList lstExtraLibs;
+		AddSteamLibrariesFromVdf(sRoot + _W("/steamapps/libraryfolders.vdf"), lstExtraLibs);
+		for(tWStringListIt it=lstExtraLibs.begin(); it!=lstExtraLibs.end(); ++it)
+		{
+			tWString sLibKey = GetCanonicalFolderKey(*it);
+			if(setSeen.count(sLibKey)==0)
+			{
+				setSeen.insert(sLibKey);
+				alstLibs.push_back(*it);
+			}
+		}
+	}
+#endif
+}
+
+//-----------------------------------------------------------------------
 
 
 //-----------------------------------------------------------------------
@@ -201,6 +364,11 @@ void cLuxMainMenu_CustomStory::SetCurrentStory(cLuxCustomStorySettings* apStory)
 
 	float fButtonSep = 3.0f;
 	bool bSaveFileExists = gpBase->mpSaveHandler->SaveFileExists();
+	// A story with an InitCfgFile is a full conversion: it is relaunched
+	// with the mod's own init config, so here only "Start" makes sense.
+	// Its saves can only be continued from the conversion's own menu
+	// once it is running.
+	bool bIsConversion = (mpStory->msInitCfgFile != "");
 	tBoolVec vButtonAffectedBySave;
 	// Continue button
 	vButtonAffectedBySave.push_back(true);
@@ -219,6 +387,11 @@ void cLuxMainMenu_CustomStory::SetCurrentStory(cLuxCustomStorySettings* apStory)
 
 		// If button is not affected by the presence of save files or there are save files, the button will be active
 		bool bButtonActive = (vButtonAffectedBySave[i]==false || bSaveFileExists);
+
+		// For a conversion only "Start" and "Back" are offered: Continue
+		// (index 0) and Load Game (index 2) would load base-game saves
+		// without relaunching the mod and break it.
+		if(bIsConversion && (i==0 || i==2)) bButtonActive = false;
 
 		pButton->SetEnabled(bButtonActive);
 		pButton->SetVisible(bButtonActive);
@@ -399,11 +572,18 @@ void cLuxMainMenu_CustomStoryList::OnSetActive(bool abX)
 
 //-----------------------------------------------------------------------
 
+static bool StoryItemSort(const std::pair<tWString,cLuxCustomStorySettings*>& aItemA,
+						  const std::pair<tWString,cLuxCustomStorySettings*>& aItemB)
+{
+	return cString::ToLowerCaseW(aItemA.first) < cString::ToLowerCaseW(aItemB.first);
+}
+
 void cLuxMainMenu_CustomStoryList::PopulateStoryList()
 {
 	/////////////////////////////////////////////////
 	// Clear list
 	ClearStoryList();
+	msetAddedStoryDirs.clear();
 
 #ifdef USERDIR_RESOURCES
 	PopulateUserDirStoryList();
@@ -411,22 +591,84 @@ void cLuxMainMenu_CustomStoryList::PopulateStoryList()
 
 	tWString sPath = cString::AddSlashAtEndW(cString::To16Char(gpBase->msCustomStoryPath));
 
+	AddStoriesFromDir(sPath, _W(" [local]"));
+
+	///////////////////////////////
+	// Scan the mods dir for installed (e.g. Workshop) mods as well
+	if(gpBase->mbShowLocalCustomStoriesOnly==false)
+	{
+		if(gpBase->msModsPath!="")
+		{
+			AddStoriesFromDir(cString::AddSlashAtEndW(cString::To16Char(gpBase->msModsPath)), _W(" [mod]"));
+#ifdef USERDIR_RESOURCES
+			AddStoriesFromDir(cString::AddSlashAtEndW(gpBase->msUserResourceDir + cString::To16Char(gpBase->msModsPath)), _W(" [mod]"));
+#endif
+		}
+
+		///////////////////////////////
+		// Scan Steam Workshop items
+		if(gpBase->msWorkshopPath!="")
+		{
+			AddStoriesFromDir(cString::AddSlashAtEndW(cString::To16Char(gpBase->msWorkshopPath)), _W(" [workshop]"));
+		}
+		else
+		{
+			tWStringList lstSteamLibs;
+			GetSteamLibraryDirs(lstSteamLibs);
+			tString sAppDir = "/" + cString::ToString(klSteamWorkshopAppId) + "/";
+			for(tWStringListIt it=lstSteamLibs.begin(); it!=lstSteamLibs.end(); ++it)
+			{
+				tWString sWsDir = cString::AddSlashAtEndW(*it) +
+									_W("steamapps/workshop/content") + cString::To16Char(sAppDir);
+				if(cPlatform::FolderExists(sWsDir))
+					AddStoriesFromDir(sWsDir, _W(" [workshop]"));
+			}
+		}
+	}
+
+	///////////////////////////////
+	//Sort all gathered stories alphabetically and add them to the listbox
+	std::stable_sort(mvPendingStoryItems.begin(), mvPendingStoryItems.end(), StoryItemSort);
+
+	for(size_t i=0; i<mvPendingStoryItems.size(); ++i)
+	{
+		cWidgetItem* pItem = mpLBStories->AddItem(mvPendingStoryItems[i].first);
+		pItem->SetUserData(mvPendingStoryItems[i].second);
+	}
+	mvPendingStoryItems.clear();
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_CustomStoryList::AddStoriesFromDir(const tWString& asPath, const tWString& asLabelSuffix)
+{
+	tWString sPath = cString::AddSlashAtEndW(asPath);
+
 	tWStringList lstStoryDirs;
 	cPlatform::FindFoldersInDir(lstStoryDirs, sPath, false);
 
 	//////////////////////////////////////////////////////////////////////
-	// Try to create a story using every dir under the custom story dir
+	// Try to create a story using every dir under the story dir
 	// the CreateFromPath method will take care of checking it is a valid entry
 	tWStringListIt it = lstStoryDirs.begin();
 	for(;it!=lstStoryDirs.end();++it)
 	{
 		const tWString& sStoryPath = sPath + *it;
+
+		/////////////////////////////////////////////////////////////
+		// Skip folders that were already added through another dir
+		// (e.g. several Steam library roots being symlinks to the
+		// same folder, or a story present in several scanned dirs)
+		tWString sStoryKey = GetCanonicalFolderKey(sStoryPath);
+		if(msetAddedStoryDirs.count(sStoryKey)>0)
+			continue;
+		msetAddedStoryDirs.insert(sStoryKey);
+
 		cLuxCustomStorySettings* pStory = hplNew(cLuxCustomStorySettings,());
 
 		if(pStory->CreateFromPath(sStoryPath))
 		{
-			cWidgetItem* pItem = mpLBStories->AddItem(pStory->msName);
-			pItem->SetUserData(pStory);
+			mvPendingStoryItems.push_back(std::make_pair(pStory->msName + asLabelSuffix, pStory));
 		}
 		else
 			hplDelete(pStory);
@@ -440,27 +682,7 @@ void cLuxMainMenu_CustomStoryList::PopulateUserDirStoryList()
 {
 	tWString sPath = cString::AddSlashAtEndW(gpBase->msUserResourceDir + cString::To16Char(gpBase->msCustomStoryPath));
 
-	tWStringList lstStoryDirs;
-	cPlatform::FindFoldersInDir(lstStoryDirs, sPath, false);
-
-	//////////////////////////////////////////////////////////////////////
-	// Try to create a story using every dir under the custom story dir
-	// the CreateFromPath method will take care of checking it is a valid entry
-	tWStringListIt it = lstStoryDirs.begin();
-	for(;it!=lstStoryDirs.end();++it)
-	{
-		const tWString& sStoryPath = sPath + *it;
-		cLuxCustomStorySettings* pStory = hplNew(cLuxCustomStorySettings,());
-
-		if(pStory->CreateFromPath(sStoryPath))
-		{
-			cWidgetItem* pItem = mpLBStories->AddItem(pStory->msName);
-			pItem->SetUserData(pStory);
-		}
-		else
-			hplDelete(pStory);
-
-	}
+	AddStoriesFromDir(sPath, _W(" [local]"));
 }
 #endif
 
@@ -478,6 +700,10 @@ void cLuxMainMenu_CustomStoryList::ClearStoryList()
 	}
 
 	mpLBStories->ClearItems();
+
+	for(size_t i=0; i<mvPendingStoryItems.size(); ++i)
+		hplDelete(mvPendingStoryItems[i].second);
+	mvPendingStoryItems.clear();
 }
 
 //-----------------------------------------------------------------------

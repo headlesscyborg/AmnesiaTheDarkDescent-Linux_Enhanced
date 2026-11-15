@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -7,7 +8,7 @@
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version. 
-
+ *
  * Amnesia: The Dark Descent is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
@@ -18,6 +19,11 @@
  */
 
 #include "impl/MeshLoaderFBX.h"
+
+#include <map>
+#include <set>
+#include <tuple>
+#include <cstring>
 
 #include "system/LowLevelSystem.h"
 #include "system/String.h"
@@ -43,37 +49,53 @@
 
 #include "math/Math.h"
 
-#ifdef IOS_REF
-	#undef  IOS_REF
-	#define IOS_REF (*(mpSdkManager->GetIOSettings()))
-#endif
-
 namespace hpl {
 
-	static KFbxXMatrix GetGeometry(KFbxNode* pNode) {
-		KFbxVector4 lT, lR, lS;
-		KFbxXMatrix lGeometry;
+	//-----------------------------------------------------------------------
 
-		lT = pNode->GetGeometricTranslation(KFbxNode::eSOURCE_SET);
-		lR = pNode->GetGeometricRotation(KFbxNode::eSOURCE_SET);
-		lS = pNode->GetGeometricScaling(KFbxNode::eSOURCE_SET);
-
-	    lGeometry.SetT(lT);
-	    lGeometry.SetR(lR);
-	    lGeometry.SetS(lS);
-
-	    return lGeometry;
+	static cMatrixf UfbxToHpl(const ufbx_matrix &aM)
+	{
+		//ufbx_matrix is a 4x3 column-major affine transform.
+		cMatrixf mtxOut = cMatrixf::Identity;
+		for(int col=0; col<4; col++)
+		{
+			mtxOut.m[0][col] = (float)aM.cols[col].x;
+			mtxOut.m[1][col] = (float)aM.cols[col].y;
+			mtxOut.m[2][col] = (float)aM.cols[col].z;
+		}
+		return mtxOut;
 	}
 
-	static KFbxMatrix GetGeometryTwo(KFbxNode* pNode) {
-		KFbxVector4 lT, lR, lS;
+	//-----------------------------------------------------------------------
 
-		lT = pNode->GetGeometricTranslation(KFbxNode::eSOURCE_SET);
-		lR = pNode->GetGeometricRotation(KFbxNode::eSOURCE_SET);
-		lS = pNode->GetGeometricScaling(KFbxNode::eSOURCE_SET);
-
-	    return KFbxMatrix( lT, lR, lS );
+	static cMatrixf UfbxToHplTransform(const ufbx_transform &aT)
+	{
+		ufbx_matrix mtx = ufbx_transform_to_matrix(&aT);
+		return UfbxToHpl(mtx);
 	}
+
+	//-----------------------------------------------------------------------
+
+	static cMatrixf StripMatrixScale(const cMatrixf &aMtx)
+	{
+		//Orthonormalize the basis columns to remove any scale.
+		cMatrixf mtxOut = aMtx;
+		for(int col=0; col<3; col++)
+		{
+			cVector3f vAxis(mtxOut.m[0][col], mtxOut.m[1][col], mtxOut.m[2][col]);
+			float fLen = vAxis.Length();
+			if(fLen > kEpsilonf) vAxis = vAxis / fLen;
+			mtxOut.m[0][col] = vAxis.x;
+			mtxOut.m[1][col] = vAxis.y;
+			mtxOut.m[2][col] = vAxis.z;
+		}
+		return mtxOut;
+	}
+
+	//-----------------------------------------------------------------------
+
+	typedef std::map< ufbx_node*, cBone* > tUfbxNodeBoneMap;
+	typedef std::set< const ufbx_node* > tUfbxNodeSet;
 
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
@@ -86,15 +108,9 @@ namespace hpl {
 		mpMeshLoaderMSH = apMeshLoaderMSH;
 		mbLoadAndSaveMSHFormat = abLoadAndSaveMSHFormat;
 
-		mpSdkManager = KFbxSdkManager::Create();
-
 		AddSupportedExtension("fbx");
 
-		KFbxIOSettings * ios = KFbxIOSettings::Create(mpSdkManager, IOSROOT );
-		mpSdkManager->SetIOSettings(ios);
-
 		mbLog = true;
-		mbLowLog = false;
 	}
 	
 	//-----------------------------------------------------------------------
@@ -126,23 +142,32 @@ namespace hpl {
 				cMesh *pMesh = mpMeshLoaderMSH->LoadMesh(sMSHFile, aFlags);
 				if(pMesh)
 				{
-					pMesh->SetFullPath(asFile);//Use dae as full path! (otherwise file will be loaded several times!)
+					pMesh->SetFullPath(asFile);//Use fbx as full path! (otherwise file will be loaded several times!)
 					return pMesh;
 				}
 			}
 		}
 
-		KFbxScene * pScene = KFbxScene::Create(mpSdkManager,"");
-		KFbxImporter* pImporter = KFbxImporter::Create(mpSdkManager,"");
+		/////////////////////////////////////////////////
+		// LOAD FBX SCENE
+		ufbx_error lError;
+		ufbx_load_opts lOpts = {0};
+		lOpts.generate_missing_normals = true;
+		lOpts.evaluate_skinning = false;
 
-		LoadScene(mpSdkManager, pScene, cString::To8Char(asFile).c_str());
+		ufbx_scene *pScene = ufbx_load_file(cString::To8Char(asFile).c_str(), &lOpts, &lError);
+		if(pScene == NULL)
+		{
+			Error("Failed to load FBX file '%s': %s\n", cString::To8Char(asFile).c_str(), lError.description.data);
+			return NULL;
+		}
 
 		tSubMeshDataList lstSubData;
 
 		cSkeleton* pSkeleton = new cSkeleton();
 		
-		if(mbLog)Log("Loading skeleton '%s':\n", asFile.c_str());
-		LoadSkeletonRec(pSkeleton->GetRootBone(),pScene->GetRootNode(),0);
+		if(mbLog)Log("Loading skeleton '%s':\n", cString::To8Char(asFile).c_str());
+		BuildSkeleton(pScene, pSkeleton);
 		
 		//Check if any bones where found.
 		if(pSkeleton->GetRootBone()->GetChildIterator().HasNext() == false)
@@ -152,36 +177,17 @@ namespace hpl {
 		}
 
 		//Go through all nodes
-		if(mbLog)Log("Loading scene '%s':\n", asFile.c_str());
-		LoadSceneRec(&lstSubData,pSkeleton,NULL,pScene->GetRootNode(),0, false);
-
-		//Finalize the bones. That is remove non-linked bones and
-		//make the local matrices.
-		if(pSkeleton)
-		{
-			cBoneIterator boneIt = pSkeleton->GetRootBone()->GetChildIterator();
-			while(boneIt.HasNext())
-			{
-				cMatrixf mtxIdentity = cMatrixf::Identity;
-				MakeFinalBonesRec(boneIt.Next(),mtxIdentity, mtxIdentity);
-			}
-		}
-				
-		//Load animations
-		cAnimation *pAnimation = NULL;//LoadAnimations(pScene, pImporter, asFile,pSkeleton);
+		if(mbLog)Log("Loading scene '%s':\n", cString::To8Char(asFile).c_str());
+		LoadSceneRec(&lstSubData, pSkeleton, pScene->root_node, false);
 
 		//Clean up
-		pScene->Destroy(true,true);
-		pImporter->Destroy(true,true);
+		ufbx_free_scene(pScene);
 		
 		//Create the mesh
 		cMesh *pMesh = hplNew( cMesh, (cString::To8Char(asFile), asFile, mpMaterialManager,mpAnimationManager) );
 		
 		//Set skeleton.
 		if(pSkeleton) pMesh->SetSkeleton(pSkeleton);
-
-		//Add Animation
-		if(pAnimation) pMesh->AddAnimation(pAnimation);
 
 		tSubMeshDataListIt it = lstSubData.begin();
 		for(;it != lstSubData.end();it++)
@@ -213,7 +219,6 @@ namespace hpl {
 				pSubMesh->SetMaterialName("");
 			}
 
-
 			pSubMesh->Compile();
 		}
 		
@@ -234,8 +239,6 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	//-----------------------------------------------------------------------
-
 	cAnimation* cMeshLoaderFBX::LoadAnimation(const tWString& asFile)
 	{
 		/////////////////////////////////////////////////
@@ -252,21 +255,30 @@ namespace hpl {
 				cAnimation *pAnim = mpMeshLoaderMSH->LoadAnimation(sMSHFile);
 				if(pAnim)
 				{
-					pAnim->SetFullPath(asFile);//Use dae as full path! (otherwise file will be loaded several times!)
+					pAnim->SetFullPath(asFile);//Use fbx as full path! (otherwise file will be loaded several times!)
 					return pAnim;
 				}
 			}
 		}
 
-		KFbxScene * pScene = KFbxScene::Create(mpSdkManager,"");
-		KFbxImporter* pImporter = KFbxImporter::Create(mpSdkManager,"");
+		/////////////////////////////////////////////////
+		// LOAD FBX SCENE
+		ufbx_error lError;
+		ufbx_load_opts lOpts = {0};
+		lOpts.generate_missing_normals = true;
+		lOpts.evaluate_skinning = false;
 
-		LoadScene(mpSdkManager, pScene, cString::To8Char(asFile).c_str());
+		ufbx_scene *pScene = ufbx_load_file(cString::To8Char(asFile).c_str(), &lOpts, &lError);
+		if(pScene == NULL)
+		{
+			Error("Failed to load FBX file '%s': %s\n", cString::To8Char(asFile).c_str(), lError.description.data);
+			return NULL;
+		}
 
 		cSkeleton* pSkeleton = new cSkeleton();
 		
-		if(mbLog)Log("Loading skeleton '%s':\n", asFile.c_str());
-		LoadSkeletonRec(pSkeleton->GetRootBone(),pScene->GetRootNode(),0);
+		if(mbLog)Log("Loading skeleton '%s':\n", cString::To8Char(asFile).c_str());
+		BuildSkeleton(pScene, pSkeleton);
 		
 		//Check if any bones where found.
 		if(pSkeleton->GetRootBone()->GetChildIterator().HasNext() == false)
@@ -275,30 +287,15 @@ namespace hpl {
 			pSkeleton = NULL;
 		}
 
-		//Go through all nodes
-		//if(mbLog)Log("Loading scene '%s':\n", asFile.c_str());
-		LoadSceneRec(NULL, pSkeleton,NULL,pScene->GetRootNode(),0, true);
-
-		//Finalize the bones. That is remove non-linked bones and
-		//make the local matrices.
-		if(pSkeleton)
-		{
-			cBoneIterator boneIt = pSkeleton->GetRootBone()->GetChildIterator();
-			while(boneIt.HasNext())
-			{
-				cMatrixf mtxIdentity = cMatrixf::Identity;
-				MakeFinalBonesRec(boneIt.Next(),mtxIdentity, mtxIdentity);
-			}
-		}
-				
 		//Load animations
-		cAnimation *pAnimation = LoadAnimations(pScene, pImporter, asFile,pSkeleton);
+		cAnimation *pAnimation = LoadAnimations(pScene, asFile, pSkeleton);
 
 		//Clean up
-		pScene->Destroy(true,true);
-		pImporter->Destroy(true,true);
+		ufbx_free_scene(pScene);
 		
 		if(pSkeleton) hplDelete(pSkeleton);
+
+		if(pAnimation == NULL) return NULL;
 
 		/////////////////////////////////////////////////
 		// SAVE MSH FORMAT
@@ -315,1223 +312,443 @@ namespace hpl {
 	//////////////////////////////////////////////////////////////////////////
 	// PRIVATE METHODS
 	//////////////////////////////////////////////////////////////////////////
-	
 
 	//-----------------------------------------------------------------------
 
-	cAnimation*  cMeshLoaderFBX::LoadAnimations(KFbxScene *apScene, KFbxImporter* apImporter, const tWString& asFile, cSkeleton * apSkeleton)
+	bool cMeshLoaderFBX::IsBoneNode(ufbx_node *apNode)
 	{
-		int lTake = -1;
+		if(apNode==NULL) return false;
+		if(apNode->bone) return true;
 
-		KArrayTemplate<KString*> vStrings;
-		apScene->FillAnimStackNameArray(vStrings);
-
-		Log("Animations: ");
-		for(int i=0;i<vStrings.GetCount();i++)
+		//Also treat nodes referenced by skin clusters as bones.
+		ufbx_scene *pScene = apNode->element.scene;
+		for(size_t i=0; i<pScene->skin_deformers.count; i++)
 		{
-			Log("'%s' ",vStrings[i]->Buffer());
-		}
-		Log("\n");
-
-		int lStart;
-		int lEnd;
-		
-        for(int i=0;i<vStrings.GetCount();i++)
-		{
-			KFbxTakeInfo* pTakeInfo = apScene->GetTakeInfo(*vStrings[i]);
-			if(pTakeInfo==NULL)continue;
-
-			Log("Info for '%s'\n",vStrings[i]->Buffer());
-
-			lStart = pTakeInfo->mLocalTimeSpan.GetStart().GetMilliSeconds();
-			lEnd = pTakeInfo->mLocalTimeSpan.GetStop().GetMilliSeconds();
-			int lOffset = pTakeInfo->mImportOffset.GetMilliSeconds();
-			int lAnimLength = lEnd - lStart;
-			Log("TimeSpan: %d to %d\n",lStart,lEnd);
-			Log("Offset: %d\n",lOffset);
-
-			if(lAnimLength > 0){
-				lTake = i;
-				break;
+			ufbx_skin_deformer *pSkin = pScene->skin_deformers.data[i];
+			for(size_t j=0; j<pSkin->clusters.count; j++)
+			{
+				if(pSkin->clusters.data[j]->bone_node == apNode) return true;
 			}
 		}
-		Log("\n");
-		
-		// If there where any animations in the file, create an animation and add the tracks to it.
-		// Only 
-		if(lTake != -1)
-		{
-			cAnimation*pAnimation = hplNew( cAnimation, (vStrings[lTake]->Buffer(), asFile, cString::GetFileName(cString::To8Char(asFile))) );
-			pAnimation->SetLength( ((float)lEnd)/1000.0f );
-			
-			LoadAnimationRec(apScene,apScene->GetRootNode(),pAnimation,vStrings[lTake]->Buffer(),0, 
-							cVector3f(0,0,0),cVector3f(1,1,1),cVector3f(0,0,0), apSkeleton);
-
-			return pAnimation;
-		}
-		return NULL;
+		return false;
 	}
 
 	//-----------------------------------------------------------------------
-	
-	static KFCurve *GetCurve(KFbxNode *apNode, KFbxAnimLayer * apAnimLayer, tAnimTransformFlag aType, int alAxis)
+
+	void cMeshLoaderFBX::BuildSkeleton(ufbx_scene *apScene, cSkeleton *apSkeleton)
 	{
-		KFCurve *pCurve=NULL;
-		switch(aType)
+		if(apScene->root_node)
 		{
-		case eAnimTransformFlag_Translate:
-			if(alAxis==0) pCurve = apNode->LclTranslation.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_T_X, true)->GetKFCurve();
-			if(alAxis==1) pCurve = apNode->LclTranslation.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_T_Y, true)->GetKFCurve();
-			if(alAxis==2) pCurve = apNode->LclTranslation.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_T_Z, true)->GetKFCurve();
-			break;
-		case eAnimTransformFlag_Scale:
-			if(alAxis==0) pCurve = apNode->LclScaling.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_S_X, true)->GetKFCurve();
-			if(alAxis==1) pCurve = apNode->LclScaling.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_S_Y, true)->GetKFCurve();
-			if(alAxis==2) pCurve = apNode->LclScaling.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_S_Z, true)->GetKFCurve();
-			break;
-		case eAnimTransformFlag_Rotate:
-			if(alAxis==0) pCurve = apNode->LclRotation.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_R_X, true)->GetKFCurve();
-			if(alAxis==1) pCurve = apNode->LclRotation.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_R_Y, true)->GetKFCurve();
-			if(alAxis==2) pCurve = apNode->LclRotation.GetCurve<KFbxAnimCurve>(apAnimLayer, KFCURVENODE_R_Z, true)->GetKFCurve();
-			break;
+			BuildSkeletonRec(apScene->root_node, apSkeleton->GetRootBone());
 		}
 
-		return pCurve;
-	}
-
-	////////////////////////
-
-	static void GetAnimTimes(tAnimTimeSet *pTimesSet,KFbxNode * apNode, KFbxAnimLayer * apAnimLayer, tAnimTransformFlag aType, int alAxis)
-	{
-		KFCurve *pCurve = GetCurve(apNode,apAnimLayer, aType, alAxis);
-
-		for(int i=0;i<pCurve->KeyGetCount();i++)
+		//Set global bind transforms on bones.
+		//Cluster bones get bind_to_world, others get node_to_world.
+		for(size_t i=0; i<apScene->nodes.count; i++)
 		{
-			KFCurveKey key = pCurve->KeyGet(i);
-			float fTime = ((float)key.GetTime().GetMilliSeconds()) / 1000.0f;
+			ufbx_node *pNode = apScene->nodes.data[i];
+			cBone *pBone = apSkeleton->GetBoneByName(pNode->name.data);
+			if(pBone==NULL) continue;
 
-			pTimesSet->insert(fTime);
-		}
-	}
+			cMatrixf mtxGlobal = UfbxToHpl(pNode->node_to_world);
 
-	static void FillKeyVec(tTakeKeyDataVec *pVec,tAnimTimeSet *pTimesSet,
-							KFbxNode *apNode,KFbxAnimLayer * apAnimLayer, tAnimTransformFlag aType, int alAxis)
-	{
-		KFCurve *pCurve = GetCurve(apNode, apAnimLayer,aType, alAxis);
-		
-		pVec->resize(pTimesSet->size());
-		int i=0;
-		tAnimTimeSetIt it = pTimesSet->begin();
-		for(;it != pTimesSet->end(); it++)
-		{
-			KTime time;
-			time.SetMilliSeconds((kLongLong)(*it * 1000));
-			
-			(*pVec)[i].mfTime = *it;
-			(*pVec)[i].mfValue = pCurve->Evaluate(time);
-			//Log("%f, ", (float) key.GetValue());
-			i++;
-		}
-		
-		/*//See if any time is missing if so insert it at the end.
-		tAnimTimeSetIt it = pTimesSet->begin();
-		for(;it != pTimesSet->end(); it++)
-		{
-			for(int i=0; i<pVec)
-		}*/
-	}
-
-
-	////////////////////////
-
-	static int FindTimeIndex(tTempKeyFrameDataVec *pVec, float afTime)
-	{
-		for(int i=0; i< (int)pVec->size(); i++)
-		{
-			if(std::abs(afTime - (*pVec)[i].mfTime) < kEpsilonf) return i;	
-		}
-
-		return -1;
-	}
-
-	////////////////////////
-
-	static cVector3f GetAxisVector(int alAxis, float afValue)
-	{
-		switch(alAxis)
-		{
-		case 0: return cVector3f(afValue,0,0);
-		case 1: return cVector3f(0,afValue,0);
-		case 2: return cVector3f(0,0,afValue);
-		}
-
-		return cVector3f();
-	}
-	////////////////////////
-	
-	static void AddVectorElementsToTempArray(tTempKeyFrameDataVec* apDestVec,tTakeKeyDataVec* apSrcVec,
-												tAnimTransformFlag aType)
-	{
-		for(int axis=0;axis<3;axis++)
-		{
-			for(int index = 0; index < (int)apSrcVec[axis].size(); index++)
+			//Check if node is a cluster bone with a stored bind pose.
+			for(size_t j=0; j<apScene->skin_deformers.count && pBone->GetValue()==0; j++)
 			{
-				cTakeKeyData *data = &apSrcVec[axis][index];
-				int lPos = FindTimeIndex(apDestVec, data->mfTime);
-
-				cVector3f vVec = GetAxisVector(axis,data->mfValue);
-				
-
-				//Log("type: %d time: %f axis: %d: vec: (%s) ",aType,data->mfTime, axis, vVec.ToString().c_str());
-
-				if(lPos>=0)
+				ufbx_skin_deformer *pSkin = apScene->skin_deformers.data[j];
+				for(size_t k=0; k<pSkin->clusters.count; k++)
 				{
-					//Log("adding to pos %d\n",lPos);
-					switch(aType){
-					case eAnimTransformFlag_Translate: (*apDestVec)[lPos].vTrans += vVec; break;
-					case eAnimTransformFlag_Scale: (*apDestVec)[lPos].vScale += vVec; break;
-					case eAnimTransformFlag_Rotate: (*apDestVec)[lPos].vRot += vVec; break;
+					ufbx_skin_cluster *pCluster = pSkin->clusters.data[k];
+					if(pCluster->bone_node == pNode)
+					{
+						mtxGlobal = UfbxToHpl(pCluster->bind_to_world);
+						//Include the node's geometric transform like the old loader did.
+						ufbx_matrix mtxGeo = ufbx_transform_to_matrix(&pNode->geometry_transform);
+						mtxGlobal = cMath::MatrixMul(mtxGlobal, UfbxToHpl(mtxGeo));
+						pBone->SetValue(1);
+						break;
 					}
 				}
-				else
-				{
-					//Log("creating new frame\n");
-					cTempKeyFrameData frame;
-					
-					//Clear all the values to 0
-					frame.vRot =0; frame.vScale =0; frame.vTrans=0;
-					frame.mfTime = data->mfTime;
-					
-					//Set the vector
-					switch(aType){
-					case eAnimTransformFlag_Translate: frame.vTrans += vVec; break;
-					case eAnimTransformFlag_Scale: frame.vScale += vVec; break;
-					case eAnimTransformFlag_Rotate: frame.vRot += vVec; break;
-					}
-					//Add frame with new time to array.
-					apDestVec->push_back(frame);
-				}
-			}
-		}
-	}
-	////////////////////////
-	
-	static cMatrixf MatrixFromEulerAngles(cVector3f avRot)
-	{
-		cMatrixf mtxRot = cMath::MatrixRotateX(cMath::ToRad(avRot.x));
-		mtxRot = cMath::MatrixMul(cMath::MatrixRotateY(cMath::ToRad(avRot.y)), mtxRot);
-		mtxRot = cMath::MatrixMul(cMath::MatrixRotateZ(cMath::ToRad(avRot.z)), mtxRot);
-		
-		return mtxRot;
-	}
-	
-	////////////////////////
-	
-	void cMeshLoaderFBX::LoadAnimationRec(KFbxScene *apScene,KFbxNode * apNode, cAnimation* apAnimation,const tString &asAnimStackName, 
-											int alDepth, 
-											cVector3f vParentT, cVector3f vParentS, cVector3f vParentR, cSkeleton * apSkeleton)
-	{
-		const char * node_name = apNode->GetName();
-
-		KFbxAnimStack * pAnimationStack = apScene->FindMember(FBX_TYPE(KFbxAnimStack), asAnimStackName.c_str());
-		KFbxAnimLayer * pAnimLayer = pAnimationStack->GetMember(FBX_TYPE(KFbxAnimLayer), 0);
-
-		if( pAnimationStack != NULL && apNode->GetSkeleton() )
-		{
-			tTakeKeyDataVec vTranslateKeys[3];
-			tTakeKeyDataVec vRotateKeys[3];
-			tTakeKeyDataVec vScaleKeys[3];
-			
-			tAnimTransformFlag transFlags = 0;
-
-			tAnimTimeSet setTimes;
-			
-			for(int i=0;i<3;i++)
-			{
-				GetAnimTimes(&setTimes,apNode,pAnimLayer,eAnimTransformFlag_Translate, i);
-				GetAnimTimes(&setTimes,apNode,pAnimLayer,eAnimTransformFlag_Rotate, i);
-				GetAnimTimes(&setTimes,apNode,pAnimLayer,eAnimTransformFlag_Scale, i);
 			}
 
-			transFlags |= eAnimTransformFlag_Translate;
-			transFlags |= eAnimTransformFlag_Rotate;
-
-			KFbxVector4 pTranslation;
-			KFbxQuaternion pRotation;
-			KFbxVector4 pShearing;
-			KFbxVector4 pScaling;
-			double pSign;
-
-			tTempKeyFrameDataVec vTempKeyFrame;
-			vTempKeyFrame.resize(setTimes.size() );
-			int i=0;
-			tAnimTimeSetIt it = setTimes.begin();
-			for(;it != setTimes.end(); it++)
-			{
-				KTime time;
-				time.SetMilliSeconds((kLongLong)(*it * 1000));
-				
-				KFbxMatrix localTransform = apNode->EvaluateLocalTransform(time, KFbxNode::eSOURCE_SET);
-				KFbxMatrix geometryMatrix = GetGeometryTwo(apNode);
-				localTransform = localTransform * geometryMatrix;
-
-				localTransform.GetElements( pTranslation, pRotation, pShearing, pScaling, pSign);
-
-				vTempKeyFrame[i].mfTime = *it;
-				vTempKeyFrame[i].vTrans = cVector3f( pTranslation.GetAt(0), pTranslation.GetAt(1), pTranslation.GetAt(2) );
-				vTempKeyFrame[i].vScale = cVector3f( pScaling.GetAt(0), pScaling.GetAt(1), pScaling.GetAt(2) );
-				vTempKeyFrame[i].qFinalRot = cQuaternion( pRotation.GetAt(3), pRotation.GetAt(0), pRotation.GetAt(1), pRotation.GetAt(2) );
-				vTempKeyFrame[i].vRot = 0;
-				i++;
-			}
-			
-			cBone* pBone = apSkeleton->GetBoneByName(apNode->GetName());
-			cMatrixf boneLocal = pBone->GetLocalTransform();
-			cMatrixf boneLocalUnscaled = pBone->GetLocalTransformUnscaled();
-			
-			cQuaternion qInvBoneRot;
-			qInvBoneRot.FromRotationMatrix( boneLocalUnscaled.GetRotation() );
-			qInvBoneRot.v = qInvBoneRot.v * -1;
-			qInvBoneRot.Normalize();
-			
-			//Add all of the temporary keyframes to the track. Subtract bone rest pose's translation and orientation ( the latter by premultiplying with inv bone rot )
-			cAnimationTrack *pTrack = apAnimation->CreateTrack(apNode->GetName(),transFlags);
-			
-			for(int i=0; i< vTempKeyFrame.size(); i++)
-			{
-				cTempKeyFrameData *data = &vTempKeyFrame[i];
-				
-				cKeyFrame *pKeyFrame = pTrack->CreateKeyFrame(data->mfTime);
-				pKeyFrame->trans = data->vTrans - boneLocal.GetTranslation();
-				
-				data->qFinalRot.Normalize();
-
-				pKeyFrame->rotation = cMath::QuaternionMul(qInvBoneRot, data->qFinalRot );
-				pKeyFrame->rotation.Normalize();
-			}
+			pBone->SetTransform(mtxGlobal);
+			pBone->SetTransformUnscaled(StripMatrixScale(mtxGlobal));
 		}
 
-		for(int i=0;i<apNode->GetChildCount();i++)
+		//Convert global bind transforms to local transforms.
+		cBoneIterator boneIt = apSkeleton->GetRootBone()->GetChildIterator();
+		while(boneIt.HasNext())
 		{
-			LoadAnimationRec(apScene, apNode->GetChild(i),apAnimation,asAnimStackName,alDepth+1,vParentT, vParentS, vParentR, apSkeleton);
-		}
-	}
-	
-	//-----------------------------------------------------------------------
-
-	void cMeshLoaderFBX::LoadSkeletonRec(cBone* apBone,	KFbxNode *apNode, int alDepth)
-	{
-		if(apNode->GetSkeleton())
-		{
-			apBone = LoadSkeletonData(apBone,apNode,alDepth);
-		}
-
-		for(int i=0;i<apNode->GetChildCount();i++)
-		{
-			LoadSkeletonRec(apBone,apNode->GetChild(i),alDepth+1);
+			FinalizeBoneRec(boneIt.Next(), cMatrixf::Identity, cMatrixf::Identity);
 		}
 	}
 
 	//-----------------------------------------------------------------------
 
-	void cMeshLoaderFBX::MakeFinalBonesRec(cBone* apBone, cMatrixf a_mtxParentGlobal, cMatrixf a_mtxParentGlobalUnscaled)
+	void cMeshLoaderFBX::BuildSkeletonRec(ufbx_node *apNode, cBone *apBone)
 	{
-		//If bone is linked to geometry get the local matrix.
-		if(apBone->GetValue() != 0)
+		if(IsBoneNode(apNode))
 		{
-			cMatrixf mtxGlobal = apBone->GetLocalTransform();
-			cMatrixf mtxInvParent = cMath::MatrixInverse(a_mtxParentGlobal);
-			cMatrixf mtxLocal = cMath::MatrixMul(mtxInvParent,mtxGlobal);
-			apBone->SetTransform(mtxLocal);
-			a_mtxParentGlobal = mtxGlobal;
-
-			// unscaled
-
-			cMatrixf mtxGlobalUnscaled = apBone->GetLocalTransformUnscaled();
-			cMatrixf mtxInvParentUnscaled = cMath::MatrixInverse(a_mtxParentGlobalUnscaled);
-			cMatrixf mtxLocalUnscaled = cMath::MatrixMul(mtxInvParentUnscaled,mtxGlobalUnscaled);
-			apBone->SetTransformUnscaled(mtxLocalUnscaled);
-			a_mtxParentGlobalUnscaled = mtxGlobalUnscaled;
-
-			// end special code
+			apBone = apBone->CreateChildBone(apNode->name.data, apNode->name.data);
+			apBone->SetTransform(cMatrixf::Identity);
+			apBone->SetTransformUnscaled(cMatrixf::Identity);
+			apBone->SetValue(0);
 		}
-		else
+
+		for(size_t i=0; i<apNode->children.count; i++)
 		{
-			a_mtxParentGlobal = apBone->GetWorldTransform();
-			a_mtxParentGlobalUnscaled = apBone->GetWorldTransformUnscaled();
+			BuildSkeletonRec(apNode->children.data[i], apBone);
 		}
-		
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cMeshLoaderFBX::FinalizeBoneRec(cBone *apBone, const cMatrixf& a_mtxParentGlobal, const cMatrixf& a_mtxParentGlobalUnscaled)
+	{
+		cMatrixf mtxGlobal = apBone->GetLocalTransform();
+		cMatrixf mtxLocal = cMath::MatrixMul(cMath::MatrixInverse(a_mtxParentGlobal), mtxGlobal);
+		apBone->SetTransform(mtxLocal);
+
+		cMatrixf mtxGlobalUnscaled = apBone->GetLocalTransformUnscaled();
+		cMatrixf mtxLocalUnscaled = cMath::MatrixMul(cMath::MatrixInverse(a_mtxParentGlobalUnscaled), mtxGlobalUnscaled);
+		apBone->SetTransformUnscaled(mtxLocalUnscaled);
+
 		cBoneIterator it = apBone->GetChildIterator();
-
 		while(it.HasNext())
 		{
-			MakeFinalBonesRec(it.Next(),a_mtxParentGlobal, a_mtxParentGlobalUnscaled);
+			FinalizeBoneRec(it.Next(), mtxGlobal, mtxGlobalUnscaled);
 		}
-		
 	}
 
 	//-----------------------------------------------------------------------
 
 	//Search the scene for geometry
-	void cMeshLoaderFBX::LoadSceneRec(tSubMeshDataList* apSubMeshList,cSkeleton *apSkeleton, 
-										cNode3D* apHplNode,
-										KFbxNode *apNode, int alDepth, bool animationOnly)
+	void cMeshLoaderFBX::LoadSceneRec(tSubMeshDataList* apSubMeshList, cSkeleton *apSkeleton, ufbx_node *apNode, bool abAnimationOnly)
 	{
-		//Load the Mesh
-		if(apNode->GetMesh())
+		if(apNode->mesh)
 		{
-			LoadMeshData(apSubMeshList,apSkeleton,apHplNode,apNode,alDepth, animationOnly);
+			LoadMeshData(apSubMeshList, apSkeleton, apNode, abAnimationOnly);
 		}
-		
-		//Loop through children
-        for(int i=0;i<apNode->GetChildCount();i++)
+
+		for(size_t i=0; i<apNode->children.count; i++)
 		{
-			LoadSceneRec(apSubMeshList,apSkeleton,apHplNode,apNode->GetChild(i),alDepth+1, animationOnly);
+			LoadSceneRec(apSubMeshList, apSkeleton, apNode->children.data[i], abAnimationOnly);
 		}
 	}
 
 	//-----------------------------------------------------------------------
-	
-	cBone* cMeshLoaderFBX::LoadSkeletonData(cBone* apBone,KFbxNode *apNode, int alDepth)
+
+	void cMeshLoaderFBX::LoadMeshData(tSubMeshDataList* apSubMeshList, cSkeleton *apSkeleton, ufbx_node *apNode, bool abAnimationOnly)
 	{
-		//////////////////////////////////////////////////////
-		// Get bone properties.
-		KFbxSkeleton* pSkeleton = apNode->GetSkeleton();
-		
-        cBone* pNewBone = apBone->CreateChildBone(apNode->GetName(), apNode->GetName());
+		ufbx_mesh *pUfMesh = apNode->mesh;
 
-		//Just set identity for the time being, 
-		//The global matrix will be loaded when the matrix links are loaded.
-		cMatrixf mtxLocal = cMatrixf::Identity;
-        		
-		pNewBone->SetTransform(mtxLocal);
-		pNewBone->SetTransformUnscaled(mtxLocal);
+		tString sNodeName = apNode->name.data;
+		bool bControllerNode = sNodeName.substr(0,4) == "CON_";
 
-		//Set value to 0, use this value later to see what bones are linked to
-		//geometry.
-		pNewBone->SetValue(0);
-		
-		if(mbLog)
+		if(abAnimationOnly || bControllerNode)
 		{
-			//Log("%s Loading bone: '%s'\n",GetTabs(alDepth),apNode->GetName());
-			//Log("%s Type: %s\n",GetTabs(alDepth),GetSkelTypeName(pSkeleton->GetSkeletonType()));
-			//Log("%s Limb length: %f\n",GetTabs(alDepth),pSkeleton->GetLimbLength());
-			//Log("%s NodeSize: %f\n",GetTabs(alDepth),pSkeleton->GetLimbNodeSize());
-			//Log("%s Local Transform: %s\n",GetTabs(alDepth),cMath::MatrixToChar(mtxLocal));
+			//Controller nodes and animation-only passes skip mesh geometry,
+			//but skinning data is still processed below if needed.
+			return;
 		}
-		
-		return pNewBone;
-	}
 
-	//-----------------------------------------------------------------------
-
-	//-----------------------------------------------------------------------
-	
-	void cMeshLoaderFBX::LoadMeshData(tSubMeshDataList* apSubMeshList,cSkeleton* apSkeleton, cNode3D* apHplNode, KFbxNode *apNode, int alDepth, bool animationOnly)
-	{
-		//Build this list with uv, pos, normal and color.
-		tVertexVec mvVertexes;
-
-		//Build this is with indicies
-		tUIntVec mvIndexes;
-
-		//Get the texture name in this
 		cSubMeshData subMeshData;
+		subMeshData.msName = sNodeName;
+		subMeshData.msMaterial = "";
+		subMeshData.mbVisible = true;
 
-		KFbxMesh *pMesh = apNode->GetMesh();
-		tExtraVertricesVec vExtraVetrices;
-        
-        tString nodeName = apNode->GetName();
-        bool isControllerNode = nodeName.substr(0,4) == "CON_";
+		if(mbLog)Log("  Loading node: '%s'\n", sNodeName.c_str());
 
-		if ( !animationOnly && !isControllerNode )    // exclude controller objects, used only for animation, don't contain mesh data
+		//////////////////////////////////////////////////////
+		//Transforms
+		subMeshData.m_mtxGlobal = UfbxToHpl(apNode->geometry_to_world);
+		subMeshData.m_mtxLocal = UfbxToHplTransform(apNode->local_transform);
+
+		cMatrixf mtxNormTrans = subMeshData.m_mtxGlobal;
+		mtxNormTrans.m[0][3] = 0;
+		mtxNormTrans.m[1][3] = 0;
+		mtxNormTrans.m[2][3] = 0;
+
+		//////////////////////////////////////////////////////
+		//Gather triangle corners (deduplicated vertices)
+		tVertexVec vVertexes;
+		tUIntVec vIndexes;
+
+		//Map from a unique corner tuple to a final vertex index.
+		typedef std::tuple<int,int,int,int> tVertexKey;
+		std::map<tVertexKey, int> mapVtxLookup;
+		//For each final vertex remember the control point index (for skin weights).
+		tIntVec vVtxCtrlPoint;
+
+		uint32_t aTriIndices[64];
+
+		bool bHasNormal = pUfMesh->vertex_normal.exists;
+		bool bHasUV = pUfMesh->vertex_uv.exists;
+		bool bHasTangent = pUfMesh->vertex_tangent.exists;
+
+		for(size_t lFace=0; lFace<pUfMesh->faces.count; lFace++)
 		{
-			//This lists stores values that needs an extra vertex:
-			tExtraVtxValueList lstExtraValues;
+			ufbx_face face = pUfMesh->faces.data[lFace];
+			uint32_t lNumTris = ufbx_triangulate_face(aTriIndices, 64, pUfMesh, face);
 
-			subMeshData.msName = nodeName;
-
-			//If the mesh has been transformed to triangles or not.
-			bool mbTriangulated=false;
-		
-			if(mbLog)Log("%s Loading node: '%s'\n",GetTabs(alDepth),apNode->GetName());
-
-			//triangulate the mesh
-		
-			KFbxGeometryConverter pConverter( mpSdkManager );
-			//pConverter->TriangulateInPlace(apNode);
-
-		
-
-			KFbxMesh *pTriMesh = pMesh;
-			if(mbTriangulated==false)pTriMesh = pConverter.TriangulateMesh(pMesh);
-	
-			//mpSdkManager->DestroyKFbxGeometryConverter(pConverter);
-
-			KFbxVector4 *pPositions = pMesh->GetControlPoints();
-		
-			//////////////////////////////////////////////////////
-			//Polygons (indicies)
-			if(mbLowLog)Log("%s Polygons:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-			for(int i=0;i<pTriMesh->GetPolygonCount();i++)
+			for(uint32_t i=0; i<lNumTris*3; i++)
 			{
-				if(mbLowLog)Log("[");
-				for(int j=0;j<pTriMesh->GetPolygonSize(i);j++)
+				uint32_t lCorner = aTriIndices[i];
+				int lPosIdx = (int)pUfMesh->vertex_indices[lCorner];
+				int lNormIdx = bHasNormal ? (int)pUfMesh->vertex_normal.indices[lCorner] : -1;
+				int lUvIdx = bHasUV ? (int)pUfMesh->vertex_uv.indices[lCorner] : -1;
+				int lTanIdx = bHasTangent ? (int)pUfMesh->vertex_tangent.indices[lCorner] : -1;
+
+				tVertexKey key = std::make_tuple(lPosIdx, lNormIdx, lUvIdx, lTanIdx);
+				std::map<tVertexKey,int>::iterator itKey = mapVtxLookup.find(key);
+				if(itKey != mapVtxLookup.end())
 				{
-					if(mbLowLog)Log("%d", pTriMesh->GetPolygonVertex(i,j));
-					if(mbLowLog)if(j != pTriMesh->GetPolygonSize(i)-1)Log(", ");
-
-					mvIndexes.push_back(pTriMesh->GetPolygonVertex(i,j));
+					vIndexes.push_back((unsigned int)itKey->second);
+					continue;
 				}
-				if(mbLowLog)Log("]");
-			}
-			if(mbLowLog)Log("\n");
 
-			//////////////////////////////////////////////////////	
-			//Positions (vertrices)
-			if(mbLowLog)Log("%s Positions:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-			for(int i=0;i<pMesh->GetControlPointsCount();i++)
-			{
-				if(mbLowLog)Log("(%.1f, %.1f, %.1f) ", pPositions[i].GetAt(0),pPositions[i].GetAt(1),pPositions[i].GetAt(2));
-				if(mbLowLog)if(i != pMesh->GetControlPointsCount()-1)Log(", ");
+				//New vertex
+				cVertex vtx;
+				ufbx_vec3 vP = ufbx_get_vertex_vec3(&pUfMesh->vertex_position, lCorner);
+				vtx.pos = cMath::MatrixMul(subMeshData.m_mtxGlobal, cVector3f((float)vP.x,(float)vP.y,(float)vP.z));
 
-				cVector3f vPos((float)pPositions[i].GetAt(0),(float)pPositions[i].GetAt(1),(float)pPositions[i].GetAt(2));
-			
-				//The negative z is because it shows when the vertex has gotten a uv coord.
-				//And then extra uvs can be found.
-				mvVertexes.push_back(cVertex(vPos,cVector3f(0,0,-1),cColor(1,1)));
-			}
-			if(mbLowLog)Log("\n");
-
-			KFbxLayer *pLayer = pTriMesh->GetLayer(0);
-
-			//////////////////////////////////////////////////////
-			//Normals
-			KFbxLayerElementNormal *pNormLayer = pLayer->GetNormals();
-			
-			if(pNormLayer)
-			{
-				if(mbLog)Log("%s Normal mapping mode: %d \n",GetTabs(alDepth), pNormLayer->GetMappingMode());
-				if(mbLog)Log("%s Normal reference mode: %d \n",GetTabs(alDepth), pNormLayer->GetReferenceMode());
-
-				if(pNormLayer->GetMappingMode() == KFbxLayerElementNormal::eBY_CONTROL_POINT)
+				if(bHasNormal)
 				{
-					KFbxLayerElementNormal::DirectArrayType pNormals = pNormLayer->GetDirectArray();
-
-					if(mbLowLog)Log("%s Normals:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-					for(int i=0;i<pMesh->GetControlPointsCount();i++)
-					{
-						if(mbLowLog)Log("(%.1f, %.1f, %.1f) ", pNormals[i].GetAt(0),pNormals[i].GetAt(1),pNormals[i].GetAt(2));
-						if(mbLowLog)if(i != pMesh->GetControlPointsCount()-1)Log(", ");
-
-						cVector3f vPos((float)pNormals[i].GetAt(0),(float)pNormals[i].GetAt(1),(float)pNormals[i].GetAt(2));
-
-						mvVertexes[i].norm = vPos;
-					}
-
-					if(mbLowLog)Log("\n");
+					ufbx_vec3 vN = ufbx_get_vertex_vec3(&pUfMesh->vertex_normal, lCorner);
+					vtx.norm = cMath::MatrixMul(mtxNormTrans, cVector3f((float)vN.x,(float)vN.y,(float)vN.z));
+					vtx.norm.Normalize();
 				}
-				else if(pNormLayer->GetMappingMode() == KFbxLayerElementNormal::eBY_POLYGON_VERTEX)
+				else vtx.norm = cVector3f(0,1,0);
+
+				if(bHasUV)
 				{
-					if ( pNormLayer->GetReferenceMode() == KFbxLayerElement::eDIRECT )
-					{
-						KFbxLayerElementNormal::DirectArrayType pNormals = pNormLayer->GetDirectArray();
-
-						if(mbLowLog)Log("%s Normals:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-						for ( int i = 0; i < (int)mvIndexes.size(); i++)
-						{
-							cVector3f vPos((float)pNormals[i].GetAt(0),(float)pNormals[i].GetAt(1),(float)pNormals[i].GetAt(2));
-							mvVertexes[mvIndexes[i]].norm = vPos;
-						}
-					}
-					else
-					{
-						Error("Normal mapping mode is not correct!\n");
-						return;
-					}
+					ufbx_vec2 vUV = ufbx_get_vertex_vec2(&pUfMesh->vertex_uv, lCorner);
+					vtx.tex = cVector3f((float)vUV.x, 1.0f-(float)vUV.y, 0);
 				}
-			}
+				else vtx.tex = cVector3f(0,0,-1);
 
-			//////////////////////////////////////////////////////
-			//Tangents
-			KFbxLayerElementTangent *pTangentLayer = pLayer->GetTangents();
-			
-			if(pTangentLayer)
-			{
-				if(mbLog)Log("%s Tangent mapping mode: %d \n",GetTabs(alDepth), pTangentLayer->GetMappingMode());
-				if(mbLog)Log("%s Tangent reference mode: %d \n",GetTabs(alDepth), pTangentLayer->GetReferenceMode());
-
-				KFbxLayerElementTangent::DirectArrayType pTangents = pTangentLayer->GetDirectArray();
-				KFbxLayerElementArrayTemplate<int> pTangentIndices = pTangentLayer->GetIndexArray();
-
-				if(pTangentLayer->GetMappingMode() == KFbxLayerElementNormal::eBY_CONTROL_POINT)
+				if(bHasTangent)
 				{
-					if(mbLowLog)Log("%s Tangents:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-					for(int i=0;i<pMesh->GetControlPointsCount();i++)
-					{
-						if(mbLowLog)Log("(%.1f, %.1f, %.1f) ", pTangents[i].GetAt(0),pTangents[i].GetAt(1),pTangents[i].GetAt(2));
-						if(mbLowLog)if(i != pMesh->GetControlPointsCount()-1)Log(", ");
-
-						cVector3f vPos((float)pTangents[i].GetAt(0),(float)pTangents[i].GetAt(1),(float)pTangents[i].GetAt(2));
-
-						mvVertexes[i].tan = vPos;
-					}
-
-					if(mbLowLog)Log("\n");
+					ufbx_vec3 vT = ufbx_get_vertex_vec3(&pUfMesh->vertex_tangent, lCorner);
+					vtx.tan = cMath::MatrixMul(mtxNormTrans, cVector3f((float)vT.x,(float)vT.y,(float)vT.z));
+					vtx.tan.Normalize();
 				}
-				else if(pTangentLayer->GetMappingMode() == KFbxLayerElementNormal::eBY_POLYGON_VERTEX)
-				{
-					/*for(int i=0;i<pMesh->GetControlPointsCount();i++)
-					{
-						if(mbLowLog)Log("(%.1f, %.1f, %.1f) ", pTangents[i].GetAt(0),pTangents[i].GetAt(1),pTangents[i].GetAt(2));
-						if(mbLowLog)if(i != pMesh->GetControlPointsCount()-1)Log(", ");
+				else vtx.tan = cVector3f(0,0,0);
 
-						cVector3f vPos((float)pTangents[i].GetAt(0),(float)pTangents[i].GetAt(1),(float)pTangents[i].GetAt(2));
+				vtx.col = cColor(1,1);
 
-						mvVertexes[i].tan = vPos;
-					}
-					*/
-					/*
-					int polyCount = pMesh->GetPolygonCount();
+				int lNewIdx = (int)vVertexes.size();
+				vVertexes.push_back(vtx);
+				vVtxCtrlPoint.push_back(lPosIdx);
+				mapVtxLookup[key] = lNewIdx;
 
-					for ( int polyIndex = 0; polyIndex < polyCount; polyIndex++ )
-					{
-						int vertexCount = pMesh->GetPolygonSize(polyIndex);
-						int polygonVertexIndex = pMesh->GetPolygonVertexIndex( polyIndex );
-
-						for ( int vertexIndex = 0; vertexIndex < vertexCount; vertexIndex++ )
-						{
-							int positionIndex = polygonVertexIndex + vertexIndex;
-
-							
-							cVector3f vPos((float)pTangents[positionIndex].GetAt(0),(float)pTangents[positionIndex].GetAt(1),(float)pTangents[positionIndex].GetAt(2));
-							mvVertexes[positionIndex].tan = vPos;
-
-
-
-							switch (pTangentLayer->GetReferenceMode()) {
-								case KFbxLayerElement::eDIRECT:
-									for (int p = 0; p < 3; ++p)
-										vert.tangent[p] = (float)tangents->GetDirectArray().GetAt( positionIndex )[p];
-									break;
-								case KFbxLayerElement::eINDEX_TO_DIRECT:
-									{
-										int index = tangents->GetIndexArray().GetAt( positionIndex );
-										for (int p = 0; p < 3; ++p)
-											vert.tangent[p] = (float)tangents->GetDirectArray().GetAt( index )[p];
-									}
-									break;
-						}
-					}*/
-
-					if ( pTangentLayer->GetReferenceMode() == KFbxLayerElement::eDIRECT )
-					{					
-						if(mbLowLog)Log("%s Tangents:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-						for ( int i = 0; i < (int)mvIndexes.size(); i++)
-						{
-							cVector3f vPos((float)pTangents[i].GetAt(0),(float)pTangents[i].GetAt(1),(float)pTangents[i].GetAt(2));
-							mvVertexes[mvIndexes[i]].tan = vPos;
-						}
-					}
-					else
-					{
-						Error("Tangent mapping mode is not correct!\n");
-						return;
-					}
-					
-					/*for(int i=0;i<(int)mvIndexes.size();i++)
-					{
-						int VtxPos = mvIndexes[i];
-						int lPos = pTangentIndices[VtxPos];
-						cVector3f vPos((float)pTangents[lPos].GetAt(0),(float)pTangents[lPos].GetAt(1),(float)pTangents[lPos].GetAt(2));
-						
-						
-						mvVertexes[VtxPos].tan = vPos;
-
-						if(mbLowLog)if(i != mvIndexes.size()-1)Log(", ");
-					}*/
-					if(mbLowLog)Log("\n");
-				}
-			}
-
-			//////////////////////////////////////////////////////
-			//UV coords.
-			KFbxLayerElementUV *pUvLayer = pLayer->GetUVs();
-
-			if(pUvLayer)
-			{
-
-				KFbxLayerElementUV::DirectArrayType pUvs = pUvLayer->GetDirectArray();
-				KFbxLayerElementArrayTemplate<int> pUvIndices = pUvLayer->GetIndexArray();
-
-				if(mbLog)Log("%s UV mapping mode: %d \n",GetTabs(alDepth), pUvLayer->GetMappingMode());
-				if(mbLog)Log("%s UV reference mode: %d \n",GetTabs(alDepth), pUvLayer->GetReferenceMode());
-
-				//One UV for each position
-				if(pUvLayer->GetMappingMode() == KFbxLayerElementNormal::eBY_CONTROL_POINT)
-				{
-					if(mbLowLog)Log("%s Uvs:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-					for(int i=0;i<pMesh->GetControlPointsCount();i++)
-					{
-						if(mbLowLog)Log("(%.1f, %.1f) ", pUvs[i].GetAt(0),pUvs[i].GetAt(1));
-						if(mbLowLog)if(i != pMesh->GetControlPointsCount()-1)Log(", ");
-
-						//Invert y sicne it uses a another coord system
-						cVector3f vPos(	(float)pUvs[i].GetAt(0),
-							1.0f -(float)pUvs[i].GetAt(1),0);
-
-						mvVertexes[i].tex = vPos;
-					}
-					if(mbLog)Log("\n");
-				}
-				//One UV for each vertex, find what vertex the index belongs to.
-				else if(pUvLayer->GetMappingMode() == KFbxLayerElementNormal::eBY_POLYGON_VERTEX)
-				{
-					if(mbLowLog)Log("%s Uvs:\n %s ",GetTabs(alDepth),GetTabs(alDepth));
-					for(int i=0;i<(int)mvIndexes.size();i++)
-					{
-						int lPos = pUvIndices[i];
-						if(mbLowLog)Log("(%.1f, %.1f) ", pUvs[lPos].GetAt(0),pUvs[lPos].GetAt(1));
-
-						//Invert y sicne it uses a another coord system
-						cVector3f vPos(	(float)pUvs[lPos].GetAt(0),
-							1.0f -(float)pUvs[lPos].GetAt(1),0);
-
-						int VtxPos = mvIndexes[i];
-
-						//check if there is allready a uv coords at this vertex,
-						//if so a new has to be made.
-						if(mvVertexes[VtxPos].tex.z != -1 && mvVertexes[VtxPos].tex != vPos)
-						{
-							lstExtraValues.push_back(cExtraVtxValue(i,vPos));
-						}
-						else
-						{
-							mvVertexes[VtxPos].tex = vPos;
-						}
-
-						if(mbLowLog)if(i != mvIndexes.size()-1)Log(", ");
-					}
-					if(mbLowLog)Log("\n");
-				}
-				else{
-					Error("UV mapping mode is not correct! No uv coords will be created.\n");
-					pUvLayer = NULL;
-				}
-			}
-
-			//////////////////////////////////////////////////////
-			//Mesh processing
-
-			//Create a vector for extra vertrcies added.
-			vExtraVetrices.resize(mvVertexes.size());
-		
-			//OInly useful to add extra if there are uv's
-			if(pUvLayer)
-			{
-				//Add extra vertexes if needed
-				if(mbLowLog)Log("%s Adding new vertexes to indices: ",GetTabs(alDepth));
-				tExtraVtxValueListIt it = lstExtraValues.begin();
-				int lStartPos = (int)mvVertexes.size();
-				for(;it != lstExtraValues.end();it++)
-				{
-					cExtraVtxValue &val = *it;
-					cVertex newVtx;
-
-					if(mbLowLog)Log("%d ",val.mlIndexNum);	
-
-					//Check if there is allready a point added with the same values.
-					bool bOldFound = false;
-					for(int i=lStartPos; i<(int)mvVertexes.size();i++)
-					{
-						if(mvVertexes[i].tex == val.mvVal && 
-							mvVertexes[i].pos == mvVertexes[mvIndexes[val.mlIndexNum]].pos &&
-							mvVertexes[i].norm == mvVertexes[mvIndexes[val.mlIndexNum]].norm &&
-							mvVertexes[i].tan == mvVertexes[mvIndexes[val.mlIndexNum]].tan)
-						{
-							mvIndexes[val.mlIndexNum] = i;
-							bOldFound = true;
-							break;
-						}
-					}
-
-					if(bOldFound)continue;
-
-					unsigned int lVtxNum = mvIndexes[val.mlIndexNum];
-				
-					//Add the added to a list, so it is later to check up what points
-					//Have been splitted.
-					vExtraVetrices[lVtxNum].mvNewPoints.push_back((int)mvVertexes.size());
-
-					newVtx.tex = val.mvVal;
-					newVtx.pos = mvVertexes[lVtxNum].pos;
-					newVtx.norm = mvVertexes[lVtxNum].norm;
-					newVtx.tan = mvVertexes[lVtxNum].tan;
-
-					mvVertexes.push_back(newVtx);
-
-					mvIndexes[val.mlIndexNum] = (unsigned int)mvVertexes.size()-1;
-				}
-				if(mbLowLog)Log("\n");
-			}
-
-			//////////////////////////////////////////////////////
-			//Material
-			KFbxLayerElementMaterial *pMaterialLayer = pLayer->GetMaterials();
-
-			if(pMaterialLayer)
-			{
-				if(pMaterialLayer->GetMappingMode() != KFbxLayerElementMaterial::eALL_SAME)
-				{
-					Error("Per polygon material not supported!\n");
-					return;
-				}
-
-				KFbxLayerElementMaterial::DirectArrayType pMatArray = pMaterialLayer->ParentClass::GetDirectArray();
-				KFbxSurfaceMaterial *pMat = pMatArray.GetAt(0);
-
-				if(pMat)
-				{
-					// first set the material based on the material name
-					subMeshData.msMaterial = pMat->GetName();
-					//lProperty = pMat->FindProperty(KFbxSurfaceMaterial::sDiffuse);
-
-					if (pMat->GetClassId() == KFbxSurfacePhong::ClassId )
-					{
-						fbxDouble3 col = ((KFbxSurfacePhong *)pMat)->Diffuse.Get();
-						fbxDouble1 factor = ((KFbxSurfacePhong *)pMat)->DiffuseFactor.Get();
-						for(int i=0;i<(int)mvVertexes.size();i++)
-						{
-							mvVertexes[i].col = cColor((float)col[0],(float)col[1], 
-								(float)col[2], (float)factor);
-						}
-					}
-				}
-				else
-				{
-					Error("No material found!\n");
-				}
-			}
-	
-			//////////////////////////////////////////////////////
-			//Texture
-
-			KFbxLayerElementTexture *pTextureLayer = pLayer->GetTextures(KFbxLayerElement::eDIFFUSE_TEXTURES);
-		
-			if(pUvLayer)
-			{
-				if(pTextureLayer)
-				{
-					KFbxTexture *pTexture = pTextureLayer->GetDirectArray().GetAt(0);
-					if(pTexture)
-					{
-						subMeshData.msMaterial = cString::SetFileExt(cString::GetFileName(pTexture->GetName()),"");  // replaced GetFileName by GetName, maybe GetUrl or something else?
-
-						if(mbLog){
-							Log("%s Swap UV: %d\n",GetTabs(alDepth),pTexture->GetSwapUV()?1:0);
-							Log("%s Material name: %s\n",GetTabs(alDepth),subMeshData.msMaterial.c_str());
-						}
-					}
-					else
-					{
-						Error("No texture found!\n");
-						pTextureLayer = NULL;
-
-						subMeshData.msMaterial ="";
-					}
-				}
-			}
-			else
-			{
-				pTextureLayer = NULL;
-			}
-
-
-			//////////////////////////////////////////////////////
-			//Matrix
-
-			//What is the difference between source and destination?
-			//Destination gives the right matrix here..hmmm...
-			KFbxMatrix GMtx = apNode->EvaluateGlobalTransform( KTIME_INFINITE, KFbxNode::eSOURCE_SET, false);
-			//Something else here using rotation and scaling?
-			KFbxMatrix LMtx = apNode->EvaluateLocalTransform(KTIME_INFINITE, KFbxNode::eSOURCE_SET, false);    // again, why no local transform here? todo!
-
-			subMeshData.m_mtxGlobal = cMatrixf(&GMtx.Transpose().mData[0][0]);
-			subMeshData.m_mtxLocal = cMatrixf(&LMtx.Transpose().mData[0][0]);
-
-			if(mbLog)Log("%s Matrix: %s\n",GetTabs(alDepth),cMath::MatrixToChar(subMeshData.m_mtxGlobal));
-
-
-			//Transform the vertices according to the matrix
-			cMatrixf mtxNormTrans = subMeshData.m_mtxLocal;
-			mtxNormTrans.m[0][3] =0;
-			mtxNormTrans.m[1][3] =0;
-			mtxNormTrans.m[2][3] =0;
-
-			for(int i=0; i < (int)mvVertexes.size(); i++)
-			{
-				mvVertexes[i].pos = cMath::MatrixMul(subMeshData.m_mtxGlobal, mvVertexes[i].pos);
-				mvVertexes[i].norm = cMath::MatrixMul(mtxNormTrans, mvVertexes[i].norm);
-				mvVertexes[i].norm.Normalize();
-				mvVertexes[i].tan = cMath::MatrixMul(mtxNormTrans, mvVertexes[i].tan);
-				mvVertexes[i].tan.Normalize();
-			}
-
-			//Invert the positions of the indices
-			for(int i=0; i< (int)mvIndexes.size();i+=3)
-			{
-				unsigned int lTemp = mvIndexes[i+0];
-				mvIndexes[i+0] = mvIndexes[i+2];
-				mvIndexes[i+2] = lTemp;
+				vIndexes.push_back((unsigned int)lNewIdx);
 			}
 		}
 
-		///////////////////////////////////////////////////////////
-		//Get Links and Skin the bones.
-		if(apSkeleton)
+		if(vVertexes.empty()) return;
+
+		//Invert the winding like the old loader.
+		for(size_t i=0; i+2<vIndexes.size(); i+=3)
 		{
-			int deformerCount = pMesh->GetDeformerCount( KFbxDeformer::eSKIN );
-			if(deformerCount  != 1 ) Error("No or multiple skin deformers assigned to mesh!\n");
+			unsigned int lTemp = vIndexes[i+0];
+			vIndexes[i+0] = vIndexes[i+2];
+			vIndexes[i+2] = lTemp;
+		}
 
-			for(int i=0;i<deformerCount;i++)
+		//////////////////////////////////////////////////////
+		//Material
+		if(apNode->materials.count > 0)
+		{
+			ufbx_material *pMat = apNode->materials.data[0];
+			subMeshData.msMaterial = pMat->name.data;
+
+			//Use the first texture's name if present (matches old behavior).
+			if(pMat->textures.count>0 && pMat->textures.data[0].texture)
 			{
-				KFbxSkin * skin = (KFbxSkin *)pMesh->GetDeformer(i, KFbxDeformer::eSKIN);
-
-				int clusterCount = skin->GetClusterCount();
-
-				for ( int j = 0; j < clusterCount; j++ )
+				ufbx_texture *pTex = pMat->textures.data[0].texture;
+				tString sTexName = pTex->relative_filename.data;
+				if(sTexName.empty()) sTexName = pTex->filename.data;
+				if(sTexName.empty()==false)
 				{
-					KFbxLink* pLink = skin->GetCluster(j);
-
-					KFbxNode* pBoneNode = pLink->GetLink();
-
-					KFbxNode* pAssNode = pLink->GetAssociateModel();
-					tString sAssName ="None";
-					if(pAssNode)sAssName = pAssNode->GetName();
-
-					if(mbLog)Log("%s Link: %d,LinkNode: %s, Mode: %s AssModel: %s\n",GetTabs(alDepth), i,
-													pBoneNode->GetName(),
-													GetLinkModeName(pLink->GetLinkMode()),
-													sAssName.c_str());
-				
-					//////////////////////
-					//Get the bone matrix:
-					cBone* pBone = apSkeleton->GetBoneByName(pBoneNode->GetName());
-
-					KFbxXMatrix mtxTemp;
-					//////////////////////
-					//Get transform of the linking node (bone)
-				
-					KFbxVector4 vTrans, vRot, vScale; 
-
-					KFbxXMatrix transformLinkMatrix, lClusterGeometry;
-					pLink->GetTransformLinkMatrix( transformLinkMatrix );
-
-					// Multiply transformLinkMatrix by Geometric Transformation
-					lClusterGeometry = GetGeometry(pLink->GetLink());
-					transformLinkMatrix *= lClusterGeometry;
-
-					vTrans = transformLinkMatrix.GetT();
-					vScale = transformLinkMatrix.GetS();
-					vRot = transformLinkMatrix.GetR();
-					
-					cVector3f vT(vTrans.GetAt(0),vTrans.GetAt(1),vTrans.GetAt(2));
-					cVector3f vS(vScale.GetAt(0),vScale.GetAt(1),vScale.GetAt(2));
-					cVector3f vR(vRot.GetAt(0),vRot.GetAt(1),vRot.GetAt(2));
-				
-					cMatrixf mtxS = cMath::MatrixScale(vS);
-					cMatrixf mtxT = cMath::MatrixTranslate(vT);
-					cMatrixf mtxR = MatrixFromEulerAngles( vR );
-
-
-					// WARNING OR SOMETHING 
-					// The rotaions are alittle crazy but so far it is working
-					// If something seems screwed up here is a good place to debug.
-					cMatrixf mtxBone =  cMath::MatrixMul(mtxR,mtxS);
-					mtxBone = cMath::MatrixMul(mtxT,mtxBone);
-
-					if(mbLog)Log("%s LTransform: %s\n",GetTabs(alDepth),cMath::MatrixToChar(mtxBone));
-				
-					//Sets the global position at rest for the bone!
-					pBone->SetTransform(mtxBone);
-					pBone->SetTransformUnscaled(mtxR);
-
-					//Set value to 1 to show that the bone has a link connection.
-					pBone->SetValue(1);
-				
-					//////////////////////
-					//Get transform of the node containing link.
-					//pLink->GetTransformMatrix(mtxTemp);
-					//cMatrixf mtxTrans(& mtxTemp.Transpose().mData[0][0]);
-					//if(mbLog)Log("%s NTransform: %s\n",GetTabs(alDepth),cMath::MatrixToChar(mtxTrans));
-
-					if ( !animationOnly )
-					{
-						/////////////////////
-						/// Get the data for the link
-						double *pWeights = pLink->GetControlPointWeights();
-						int *pVtxIndices = pLink->GetControlPointIndices();
-				
-						/////////////////////
-						// Set up a default bone-vtx pair
-						cVertexBonePair vtxBonePair;
-						vtxBonePair.boneIdx = apSkeleton->GetBoneIndexByName(pBoneNode->GetName());
-
-						if(mbLowLog)Log("%s Adding links to bone: '%s' idx: %d\n",GetTabs(alDepth),
-										pBoneNode->GetName(), vtxBonePair.boneIdx);
-
-						for(int j=0;j<pLink->GetControlPointIndicesCount();j++)
-						{
-							vtxBonePair.weight = (float)pWeights[j];
-							vtxBonePair.vtxIdx = pVtxIndices[j];
-							subMeshData.mvVtxBonePairs.push_back(vtxBonePair);
-
-							//Add the new vertices that was made if the vertex was split.
-							for(int k=0;k< (int)vExtraVetrices[pVtxIndices[j]].mvNewPoints.size(); k++)
-							{
-								vtxBonePair.vtxIdx = vExtraVetrices[pVtxIndices[j]].mvNewPoints[k];
-							}
-						}
-					}
+					subMeshData.msMaterial = cString::SetFileExt(cString::GetFileName(sTexName),"");
 				}
 			}
 		}
 
-		if ( !animationOnly && !isControllerNode )
+		//////////////////////////////////////////////////////
+		//Skin weights
+		if(apSkeleton && pUfMesh->skin_deformers.count > 0)
 		{
-			///////////////////////////////////////////////////////////
-			//Create VertexBuffer
-			tVertexCompileFlag compileFlags = 0;
-		
-			eVertexBufferUsageType usageType = eVertexBufferUsageType_Static;
-			//Do some test to see if the mesh should be dynamic
+			ufbx_skin_deformer *pSkin = pUfMesh->skin_deformers.data[0];
 
-			subMeshData.mpVtxBuffer = mpLowLevelGraphics->CreateVertexBuffer(eVertexBufferType_Hardware,eVertexBufferDrawType_Tri,
-				usageType,
-				(int)mvVertexes.size(), (int)mvIndexes.size());
-
-			subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Position,eVertexBufferElementFormat_Float, 4);
-			subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Normal,eVertexBufferElementFormat_Float, 3);
-			//if(pTextureLayer)
-			//{
-				subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Texture0,eVertexBufferElementFormat_Float, 3);
-			//}
-			subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Color0,eVertexBufferElementFormat_Float, 4);
-			subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Texture1Tangent,eVertexBufferElementFormat_Float, 4);
-
-
-			//Add the vertices
-			for(int i=0;i<(int)mvVertexes.size();i++)
+			for(int i=0; i<(int)vVtxCtrlPoint.size(); i++)
 			{
-				subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Position, mvVertexes[i].pos);
-				subMeshData.mpVtxBuffer->AddVertexColor(eVertexBufferElement_Color0, mvVertexes[i].col);
-				subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Normal, mvVertexes[i].norm);
+				uint32_t lCP = (uint32_t)vVtxCtrlPoint[i];
+				if(lCP >= pSkin->vertices.count) continue;
 
-				//if(pTextureLayer)
-				//{
-					subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Texture0, mvVertexes[i].tex);
-					//This is useless right??
-					subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Texture1Tangent, mvVertexes[i].tan);
-				//}
+				ufbx_skin_vertex skinVtx = pSkin->vertices.data[lCP];
+				for(uint32_t w=0; w<skinVtx.num_weights; w++)
+				{
+					ufbx_skin_weight weight = pSkin->weights.data[skinVtx.weight_begin + w];
+					ufbx_skin_cluster *pCluster = pSkin->clusters.data[weight.cluster_index];
+					if(pCluster->bone_node==NULL) continue;
+
+					int lBoneIdx = apSkeleton->GetBoneIndexByName(pCluster->bone_node->name.data);
+					if(lBoneIdx < 0) continue;
+
+					cVertexBonePair vtxBonePair;
+					vtxBonePair.boneIdx = lBoneIdx;
+					vtxBonePair.vtxIdx = i;
+					vtxBonePair.weight = (float)weight.weight;
+					subMeshData.mvVtxBonePairs.push_back(vtxBonePair);
+				}
 			}
-
-			//Add the indices
-			for(int i=0;i<(int)mvIndexes.size();i++)
-			{
-				subMeshData.mpVtxBuffer->AddIndex(mvIndexes[i]);
-			}
-
-			//Compile the vertex buffer
-			if(mbLog)Log("\n%s Compiling mesh\n",GetTabs(alDepth));
-			subMeshData.mpVtxBuffer->Compile(compileFlags);
-
-			//Add the sub mesh data to the list
-			if(apSubMeshList) apSubMeshList->push_back(subMeshData);
 		}
 
-		//end of mesh
+		//////////////////////////////////////////////////////
+		//Create VertexBuffer
+		tVertexCompileFlag compileFlags = 0;
+		eVertexBufferUsageType usageType = eVertexBufferUsageType_Static;
+
+		subMeshData.mpVtxBuffer = mpLowLevelGraphics->CreateVertexBuffer(eVertexBufferType_Hardware,eVertexBufferDrawType_Tri,
+			usageType,
+			(int)vVertexes.size(), (int)vIndexes.size());
+
+		subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Position,eVertexBufferElementFormat_Float, 4);
+		subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Normal,eVertexBufferElementFormat_Float, 3);
+		subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Texture0,eVertexBufferElementFormat_Float, 3);
+		subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Color0,eVertexBufferElementFormat_Float, 4);
+		subMeshData.mpVtxBuffer->CreateElementArray( eVertexBufferElement_Texture1Tangent,eVertexBufferElementFormat_Float, 4);
+
+		for(int i=0;i<(int)vVertexes.size();i++)
+		{
+			subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Position, vVertexes[i].pos);
+			subMeshData.mpVtxBuffer->AddVertexColor(eVertexBufferElement_Color0, vVertexes[i].col);
+			subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Normal, vVertexes[i].norm);
+			subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Texture0, vVertexes[i].tex);
+			subMeshData.mpVtxBuffer->AddVertexVec3f(eVertexBufferElement_Texture1Tangent, vVertexes[i].tan);
+		}
+
+		for(int i=0;i<(int)vIndexes.size();i++)
+		{
+			subMeshData.mpVtxBuffer->AddIndex(vIndexes[i]);
+		}
+
+		if(mbLog)Log("  Compiling mesh '%s' (%d vtx, %d idx)\n", sNodeName.c_str(), (int)vVertexes.size(), (int)vIndexes.size());
+		subMeshData.mpVtxBuffer->Compile(compileFlags);
+
+		if(apSubMeshList) apSubMeshList->push_back(subMeshData);
+	}
+
+	//-----------------------------------------------------------------------
+
+	ufbx_node* cMeshLoaderFBX::FindNodeByName(ufbx_scene *apScene, const char *asName)
+	{
+		for(size_t i=0; i<apScene->nodes.count; i++)
+		{
+			if(apScene->nodes.data[i]->name.data &&
+				strcmp(apScene->nodes.data[i]->name.data, asName)==0)
+				return apScene->nodes.data[i];
+		}
+		return NULL;
+	}
+
+	//-----------------------------------------------------------------------
+
+	cAnimation* cMeshLoaderFBX::LoadAnimations(ufbx_scene *apScene, const tWString& asFile, cSkeleton *apSkeleton)
+	{
+		if(apScene->anim_stacks.count == 0 || apSkeleton==NULL) return NULL;
+
+		//Pick the first stack with a positive duration (like the old loader).
+		ufbx_anim_stack *pStack = NULL;
+		if(mbLog)Log("Animations: ");
+		for(size_t i=0; i<apScene->anim_stacks.count; i++)
+		{
+			ufbx_anim_stack *pCur = apScene->anim_stacks.data[i];
+			if(mbLog)Log("'%s' ", pCur->name.data);
+			if(pCur->time_end - pCur->time_begin > 0 && pStack==NULL)
+			{
+				pStack = pCur;
+			}
+		}
 		if(mbLog)Log("\n");
+
+		if(pStack==NULL) return NULL;
+
+		if(mbLog)Log("Info for '%s'\nTimeSpan: %f to %f\n", pStack->name.data, pStack->time_begin, pStack->time_end);
+
+		//Bake the animation into linear keys to get the union of all key times.
+		ufbx_error lError;
+		ufbx_baked_anim *pBaked = ufbx_bake_anim(apScene, pStack->anim, NULL, &lError);
+		if(pBaked==NULL)
+		{
+			Error("Failed to bake FBX animation '%s': %s\n", cString::To8Char(asFile).c_str(), lError.description.data);
+			return NULL;
+		}
+
+		cAnimation *pAnimation = hplNew( cAnimation, (pStack->name.data, asFile, cString::GetFileName(cString::To8Char(asFile))) );
+		pAnimation->SetLength( (float)pStack->time_end );
+
+		tAnimTransformFlag transFlags = eAnimTransformFlag_Translate | eAnimTransformFlag_Rotate;
+
+		for(size_t i=0; i<pBaked->nodes.count; i++)
+		{
+			ufbx_baked_node *pBakedNode = &pBaked->nodes.data[i];
+			if(pBakedNode->typed_id >= apScene->nodes.count) continue;
+
+			ufbx_node *pNode = apScene->nodes.data[pBakedNode->typed_id];
+			cBone *pBone = apSkeleton->GetBoneByName(pNode->name.data);
+			if(pBone==NULL) continue;
+
+			//Collect the union of all keyframe times for this node.
+			std::set<float> setTimes;
+			for(size_t k=0; k<pBakedNode->translation_keys.count; k++)
+				setTimes.insert((float)pBakedNode->translation_keys.data[k].time);
+			for(size_t k=0; k<pBakedNode->rotation_keys.count; k++)
+				setTimes.insert((float)pBakedNode->rotation_keys.data[k].time);
+			for(size_t k=0; k<pBakedNode->scale_keys.count; k++)
+				setTimes.insert((float)pBakedNode->scale_keys.data[k].time);
+
+			if(setTimes.empty()) continue;
+
+			cMatrixf boneLocal = pBone->GetLocalTransform();
+			cMatrixf boneLocalUnscaled = pBone->GetLocalTransformUnscaled();
+
+			cQuaternion qInvBoneRot;
+			qInvBoneRot.FromRotationMatrix( boneLocalUnscaled.GetRotation() );
+			qInvBoneRot.v = qInvBoneRot.v * -1;
+			qInvBoneRot.Normalize();
+
+			cMatrixf mtxGeo = UfbxToHplTransform(pNode->geometry_transform);
+
+			cAnimationTrack *pTrack = pAnimation->CreateTrack(pNode->name.data, transFlags);
+
+			std::set<float>::iterator it = setTimes.begin();
+			for(; it!=setTimes.end(); ++it)
+			{
+				float fTime = *it;
+
+				//Evaluate the animated local transform (and include the geometric
+				//transform like the old loader did).
+				ufbx_transform animT = ufbx_evaluate_transform(pStack->anim, pNode, (double)fTime);
+				cMatrixf mtxLocal = cMath::MatrixMul(UfbxToHplTransform(animT), mtxGeo);
+
+				cKeyFrame *pKeyFrame = pTrack->CreateKeyFrame(fTime);
+				pKeyFrame->trans = mtxLocal.GetTranslation() - boneLocal.GetTranslation();
+
+				cQuaternion qFinalRot;
+				qFinalRot.FromRotationMatrix( mtxLocal.GetRotation() );
+				qFinalRot.Normalize();
+				pKeyFrame->rotation = cMath::QuaternionMul(qInvBoneRot, qFinalRot);
+				pKeyFrame->rotation.Normalize();
+			}
+		}
+
+		ufbx_free_baked_anim(pBaked);
+
+		return pAnimation;
 	}
-	
+
 	//-----------------------------------------------------------------------
-	
-	const char* cMeshLoaderFBX::GetTabs(int alDepth)
-	{
-		msTemp = "";
-
-		for(int i=0;i<alDepth;i++)msTemp+="\t";
-
-		return msTemp.c_str();
-	}
-
-	const char* cMeshLoaderFBX::GetAttrName(KFbxNodeAttribute::EAttributeType alNum)
-	{
-		switch(alNum)
-		{
-		case KFbxNodeAttribute::eUNIDENTIFIED: return "Unidentified";
-		case KFbxNodeAttribute::eNULL: return "Null";
-		case KFbxNodeAttribute::eMARKER: return "Marker";
-		case KFbxNodeAttribute::eSKELETON: return "Skeleton";
-		case KFbxNodeAttribute::eMESH: return "Mesh"; 
-		case KFbxNodeAttribute::eNURB: return "Nurb"; 
-		case KFbxNodeAttribute::ePATCH: return "Patch"; 
-		case KFbxNodeAttribute::eCAMERA: return "Camera"; 
-		case KFbxNodeAttribute::eCAMERA_SWITCHER: return "CameraSwicther";
-		case KFbxNodeAttribute::eLIGHT: return "Light";
-		case KFbxNodeAttribute::eOPTICAL_REFERENCE: return "Reference";
-		case KFbxNodeAttribute::eOPTICAL_MARKER: return "Marker";
-		}
-
-		return "Uknown";
-	}
-
-	const char*  cMeshLoaderFBX::GetSkelTypeName(KFbxSkeleton::ESkeletonType alNum)
-	{
-		switch(alNum)
-		{
-		case KFbxSkeleton::eROOT: return "Root";
-		case KFbxSkeleton::eLIMB: return "Limb";
-		case KFbxSkeleton::eLIMB_NODE:  return "Limb Node";
-		case KFbxSkeleton::eEFFECTOR:  return "Effector (root)";
-		}
-
-		return "Unknown";
-	}
-
-	const char* cMeshLoaderFBX::GetRotOrderName(ERotationOrder alNum)
-	{
-		switch(alNum)
-		{
-		case eEULER_XYZ: return "X Y Z";
-		case eEULER_XZY: return "X Z Y";
-		case eEULER_YZX: return "Y Z X";
-		case eEULER_YXZ: return "Y X Z";
-		case eEULER_ZXY: return "Z X Y";
-		case eEULER_ZYX:return "Z Y X";
-		case eSPHERIC_XYZ: return "SphereXYZ";
-		}
-		return "Unknown";
-	}
-
-	const char* cMeshLoaderFBX::GetLinkModeName(KFbxLink::ELinkMode alNum)
-	{
-		switch(alNum)
-		{
-		case KFbxLink::eNORMALIZE: return "Normalize";
-		case KFbxLink::eADDITIVE: return "Additive";
-		case KFbxLink::eTOTAL1:  return "TotalOne";
-		}
-		return "Unknown";
-	}
-
-	//-----------------------------------------------------------------------
-
-	bool cMeshLoaderFBX::LoadScene(KFbxSdkManager* pSdkManager, KFbxDocument* pScene, const char* pFilename)
-	{
-		int lFileMajor, lFileMinor, lFileRevision;
-		int lSDKMajor,  lSDKMinor,  lSDKRevision;
-		//int lFileFormat = -1;
-		int i, lAnimStackCount;
-		bool lStatus;
-		char lPassword[1024];
-
-		// Get the file version number generate by the FBX SDK.
-		KFbxSdkManager::GetFileFormatVersion(lSDKMajor, lSDKMinor, lSDKRevision);
-
-		// Create an importer.
-		KFbxImporter* lImporter = KFbxImporter::Create(pSdkManager,"");
-
-		// Initialize the importer by providing a filename.
-		const bool lImportStatus = lImporter->Initialize(pFilename, -1, pSdkManager->GetIOSettings());
-		lImporter->GetFileVersion(lFileMajor, lFileMinor, lFileRevision);
-
-		if( !lImportStatus )
-		{
-			printf("Call to KFbxImporter::Initialize() failed.\n");
-			printf("Error returned: %s\n\n", lImporter->GetLastErrorString());
-
-			if (lImporter->GetLastErrorID() == KFbxIO::eFILE_VERSION_NOT_SUPPORTED_YET ||
-				lImporter->GetLastErrorID() == KFbxIO::eFILE_VERSION_NOT_SUPPORTED_ANYMORE)
-			{
-				printf("FBX version number for this FBX SDK is %d.%d.%d\n", lSDKMajor, lSDKMinor, lSDKRevision);
-				printf("FBX version number for file %s is %d.%d.%d\n\n", pFilename, lFileMajor, lFileMinor, lFileRevision);
-			}
-
-			return false;
-		}
-
-		printf("FBX version number for this FBX SDK is %d.%d.%d\n", lSDKMajor, lSDKMinor, lSDKRevision);
-
-		if (lImporter->IsFBX())
-		{
-			printf("FBX version number for file %s is %d.%d.%d\n\n", pFilename, lFileMajor, lFileMinor, lFileRevision);
-
-			// From this point, it is possible to access animation stack information without
-			// the expense of loading the entire file.
-
-			printf("Animation Stack Information\n");
-
-			lAnimStackCount = lImporter->GetAnimStackCount();
-
-			printf("    Number of Animation Stacks: %d\n", lAnimStackCount);
-			printf("    Current Animation Stack: \"%s\"\n", lImporter->GetActiveAnimStackName().Buffer());
-			printf("\n");
-
-			for(i = 0; i < lAnimStackCount; i++)
-			{
-				KFbxTakeInfo* lTakeInfo = lImporter->GetTakeInfo(i);
-
-				printf("    Animation Stack %d\n", i);
-				printf("         Name: \"%s\"\n", lTakeInfo->mName.Buffer());
-				printf("         Description: \"%s\"\n", lTakeInfo->mDescription.Buffer());
-
-				// Change the value of the import name if the animation stack should be imported 
-				// under a different name.
-				printf("         Import Name: \"%s\"\n", lTakeInfo->mImportName.Buffer());
-
-				// Set the value of the import state to false if the animation stack should be not
-				// be imported. 
-				printf("         Import State: %s\n", lTakeInfo->mSelect ? "true" : "false");
-				printf("\n");
-			}
-
-			// Set the import states. By default, the import states are always set to 
-			// true. The code below shows how to change these states.
-			IOS_REF.SetBoolProp(IMP_FBX_MATERIAL,        true);
-			IOS_REF.SetBoolProp(IMP_FBX_TEXTURE,         true);
-			IOS_REF.SetBoolProp(IMP_FBX_LINK,            true);
-			IOS_REF.SetBoolProp(IMP_FBX_SHAPE,           true);
-			IOS_REF.SetBoolProp(IMP_FBX_GOBO,            true);
-			IOS_REF.SetBoolProp(IMP_FBX_ANIMATION,       true);
-			IOS_REF.SetBoolProp(IMP_FBX_GLOBAL_SETTINGS, true);
-		}
-
-		// Import the scene.
-		lStatus = lImporter->Import(pScene);
-
-		if(lStatus == false && lImporter->GetLastErrorID() == KFbxIO::ePASSWORD_ERROR)
-		{
-			printf("Please enter password: ");
-
-			lPassword[0] = '\0';
-
-			scanf("%s", lPassword);
-			KString lString(lPassword);
-
-			IOS_REF.SetStringProp(IMP_FBX_PASSWORD,      lString);
-			IOS_REF.SetBoolProp(IMP_FBX_PASSWORD_ENABLE, true);
-
-			lStatus = lImporter->Import(pScene);
-
-			if(lStatus == false && lImporter->GetLastErrorID() == KFbxIO::ePASSWORD_ERROR)
-			{
-				printf("\nPassword is wrong, import aborted.\n");
-			}
-		}
-
-		// Destroy the importer.
-		lImporter->Destroy();
-
-		return lStatus;
-	}
 }

@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -19,6 +20,14 @@
 
 #include "LuxBase.h"
 
+#if defined(__linux__) || defined(__APPLE__)
+#include <unistd.h>
+#include <sys/types.h>
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
 #include "LuxInputHandler.h"
 
 #include "LuxMapHandler.h"
@@ -32,6 +41,7 @@
 #include "LuxEffectRenderer.h"
 #include "LuxMusicHandler.h"
 #include "LuxMessageHandler.h"
+#include "LuxScreenImageHandler.h"
 #include "LuxEffectHandler.h"
 #include "LuxJournal.h"
 #include "LuxCompletionCountHandler.h"
@@ -104,7 +114,8 @@
 //-----------------------------------------------------------------------
 
 #define kCurrentVersion_Main 1
-#define kCurrentVersion_Minor 4
+#define kCurrentVersion_Minor 5
+#define kCurrentVersion_Suffix "community-made Linux enhanced (recompiled by headlesscyborg)"
 
 //-----------------------------------------------------------------------
 
@@ -190,6 +201,14 @@ cLuxCustomStorySettings::cLuxCustomStorySettings(cLuxCustomStorySettings* apStor
 	msMapsFolder = apStory->msMapsFolder;
 	msStartMap = apStory->msStartMap;
 	msStartPos = apStory->msStartPos;
+
+	msInitCfgFile = apStory->msInitCfgFile;
+	msResourceConfigPath = apStory->msResourceConfigPath;
+	msMaterialConfigPath = apStory->msMaterialConfigPath;
+	msBaseLanguageFolder = apStory->msBaseLanguageFolder;
+	msGameLanguageFolder = apStory->msGameLanguageFolder;
+	msDefaultBaseLanguage = apStory->msDefaultBaseLanguage;
+	msDefaultGameLanguage = apStory->msDefaultGameLanguage;
 }
 
 cLuxCustomStorySettings::~cLuxCustomStorySettings()
@@ -250,6 +269,44 @@ bool cLuxCustomStorySettings::CreateFromPath(const tWString& asPath)
 
 		msExtraLangFilePrefix = pCustomStoryCfg->GetString("Main", "ExtraLangFilePrefix", "extra_");
 		msDefaultExtraLanguage = pCustomStoryCfg->GetString("Main", "DefaultExtraLangFile", gpBase->msDefaultGameLanguage);
+
+		////////////////////////////////////////////////////////////////
+		// Mods can provide an init config file that overrides the config
+		// files and directories used while the story is active.
+		msInitCfgFile = pCustomStoryCfg->GetString("Main", "InitCfgFile", "");
+		if(msInitCfgFile != "")
+		{
+			tWString sInitFilePath = cString::AddSlashAtEndW(asPath) + cString::To16Char(msInitCfgFile);
+			cConfigFile* pStoryInitCfg = hplNew(cConfigFile,(sInitFilePath));
+			if(pStoryInitCfg->Load())
+			{
+				msResourceConfigPath = pStoryInitCfg->GetString("ConfigFiles", "Resources", "");
+				msMaterialConfigPath = pStoryInitCfg->GetString("ConfigFiles", "Materials", "");
+				msBaseLanguageFolder = pStoryInitCfg->GetString("Directories", "BaseLanguageFolder", "");
+				msGameLanguageFolder = pStoryInitCfg->GetString("Directories", "GameLanguageFolder", "");
+				msDefaultBaseLanguage = pStoryInitCfg->GetString("ConfigFiles", "DefaultBaseLanguage", "");
+				msDefaultGameLanguage = pStoryInitCfg->GetString("ConfigFiles", "DefaultGameLanguage", "");
+
+				////////////////////////////////
+				// A full conversion can also specify its own start map
+				tString sStartMapOverride = pStoryInitCfg->GetString("StartMap", "File", "");
+				if(sStartMapOverride!="")
+				{
+					msStartMap = sStartMapOverride;
+					tString sMapFolder = pStoryInitCfg->GetString("StartMap", "Folder", "");
+					if(sMapFolder!="")
+						msMapsFolder = cString::AddSlashAtEnd(cString::To8Char(msStoryRootFolder) + sMapFolder);
+					tString sStartPos = pStoryInitCfg->GetString("StartMap", "Pos", "");
+					if(sStartPos!="")
+						msStartPos = sStartPos;
+				}
+			}
+			else
+			{
+				Log("Error loading custom story init cfg file \"%ls\"\n", sInitFilePath.c_str());
+			}
+			hplDelete(pStoryInitCfg);
+		}
 	}
 	else
 	{
@@ -277,6 +334,12 @@ void cLuxCustomStorySettings::SetActive()
 
 bool cLuxCustomStorySettings::StartGame()
 {
+	///////////////////////////////////////////////
+	// A story with an InitCfgFile is a full conversion: relaunch the game
+	// using the mod's own init config file as the command line argument.
+	if(msInitCfgFile != "")
+		return StartGameAsConversion();
+
 	gpBase->mpMainMenu->SetWindowActive(eLuxMainMenuWindow_LastEnum);
 
 	gpBase->mpInputHandler->ChangeState(eLuxInputState_Game);
@@ -287,6 +350,87 @@ bool cLuxCustomStorySettings::StartGame()
 	gpBase->mpProgressLogHandler->CreateAndResetLogFile();
 
 	return gpBase->StartGame(msStartMap, msMapsFolder, msStartPos);
+}
+
+//-----------------------------------------------------------------------
+
+bool cLuxCustomStorySettings::StartGameAsConversion()
+{
+	///////////////////////////////////////////////
+	// Spawn a new game instance using the mod's init config file,
+	// then shut this instance down. The current config path is not
+	// changed so this instance keeps its own settings while exiting.
+	//
+	// The child instance runs with its working directory set to the
+	// mod's root folder (the "-cwd" flag prevents the engine from
+	// changing it to the data dir) so that the relative paths inside
+	// the mod's init config resolve against the mod directory, just
+	// like when a retail conversion is relaunched.
+#if !defined(__linux__) && !defined(__APPLE__)
+	// No supported relaunch mechanism on this platform: fall back to
+	// starting the conversion as a regular custom story.
+	msInitCfgFile = "";
+	return StartGame();
+#else
+	tWString sInitCfgPath = cString::AddSlashAtEndW(msStoryRootFolder) + cString::To16Char(msInitCfgFile);
+	if(cPlatform::FileExists(sInitCfgPath)==false)
+	{
+		// Fall back to the InitCfgFile value as-is (absolute or working-dir
+		// relative path).
+		sInitCfgPath = cString::To16Char(msInitCfgFile);
+		if(cPlatform::FileExists(sInitCfgPath)==false)
+		{
+			FatalError("Conversion init config file '%s' does not exist!\n", cString::To8Char(sInitCfgPath).c_str());
+			return false;
+		}
+	}
+
+	char sExePath[1024];
+	bool bHasExe = false;
+
+#if defined(__APPLE__)
+	{
+		uint32_t lSize = sizeof(sExePath);
+		bHasExe = _NSGetExecutablePath(sExePath, &lSize) == 0;
+	}
+#else
+	{
+		ssize_t lLen = readlink("/proc/self/exe", sExePath, sizeof(sExePath)-1);
+		if(lLen > 0)
+		{
+			sExePath[lLen] = 0;
+			bHasExe = true;
+		}
+	}
+#endif
+	if(!bHasExe)
+	{
+		FatalError("Could not find path to game executable for conversion relaunch\n");
+		return false;
+	}
+
+	tString sModRoot8 = cString::To8Char(msStoryRootFolder);
+	pid_t lPid = fork();
+	if(lPid == 0)
+	{
+		// Detach into our own session so that external supervisors
+		// (e.g. the Steam runtime reaper) do not kill the new instance
+		// when this one exits.
+		setsid();
+		chdir(sModRoot8.c_str());
+		execl(sExePath, sExePath, "-cwd", msInitCfgFile.c_str(), (char*)NULL);
+		_exit(1); // Only reached if exec fails
+	}
+
+	if(lPid < 0)
+	{
+		FatalError("Could not launch conversion init config '%s'\n", cString::To8Char(sInitCfgPath).c_str());
+		return false;
+	}
+
+	gpBase->mpEngine->Exit();
+	return true;
+#endif
 }
 
 
@@ -417,7 +561,7 @@ bool cLuxBase::Init(const tString &asCommandline)
 	// Load the config files
 	if(InitMainConfig()==false) return false;
 
-	Log("Version %d.%d \n",kCurrentVersion_Main, kCurrentVersion_Minor);
+	Log("Version %d.%d %s\n",kCurrentVersion_Main, kCurrentVersion_Minor, kCurrentVersion_Suffix);
 
 	#ifdef COPY_PROTECTION_ENABLED
 	/////////////////////////////
@@ -789,6 +933,10 @@ bool cLuxBase::InitApp()
 	msGameLanguageFolder = pInitCfg->GetString("Directories","GameLanguageFolder","");
 
 	msCustomStoryPath = pInitCfg->GetString("Directories", "CustomStoryPath", "");
+	msModsPath = pInitCfg->GetString("Directories", "ModsPath", "mods");
+	// Explicit Steam Workshop content dir override; empty = auto-detect Steam libraries
+	msWorkshopPath = pInitCfg->GetString("Directories", "WorkshopPath", "");
+	mbShowLocalCustomStoriesOnly = pInitCfg->GetBool("Main", "ShowLocalCustomStoriesOnly", false);
 
 	//Various variables
 	msGameName = pInitCfg->GetString("Variables","GameName","");
@@ -850,6 +998,17 @@ bool cLuxBase::InitApp()
 
     //Create directories	
     hpl::CreateBaseDirs(vDirs, sPersonalDir);
+
+#ifdef USERDIR_RESOURCES
+    //Create the mods dir in the user dir as well
+    if(msModsPath!="")
+    {
+        tWString sModsDir = sPersonalDir+PERSONAL_RELATIVEROOT PERSONAL_RELATIVEGAME_PARENT PERSONAL_RESOURCES +
+                            cString::To16Char(msModsPath) + _W("/");
+        if(cPlatform::FolderExists(sModsDir)==false)
+            cPlatform::CreateFolder(sModsDir);
+    }
+#endif
 
 	//Set the base directory from which all saving will take place.
 	msBaseSavePath = sPersonalDir+PERSONAL_RELATIVEROOT PERSONAL_RELATIVEGAME_PARENT + msMainSaveFolder + _W("/");
@@ -1195,9 +1354,13 @@ bool cLuxBase::InitEngine()
 	//Load configurations
 #ifdef USERDIR_RESOURCES
 	mpEngine->GetResources()->LoadResourceDirsFile(msResourceConfigPath, msUserResourceDir);
-#else
-	mpEngine->GetResources()->LoadResourceDirsFile(msResourceConfigPath);
 #endif
+	// Also resolve the leading-slash resource dirs against the game data
+	// dir. When running a full conversion the working directory is the
+	// mod's root, so '/'-prefixed paths in its resources.cfg would
+	// otherwise never find the base game's directories.
+	mpEngine->GetResources()->LoadResourceDirsFile(msResourceConfigPath,
+				cString::AddSlashAtEndW(cString::To16Char(cPlatform::GetDataDir())));
 
 	mpEngine->GetPhysics()->LoadSurfaceData(msMaterialConfigPath);
 
@@ -1303,6 +1466,7 @@ bool cLuxBase::InitGame()
 	mpEffectRenderer = CreateModule( cLuxEffectRenderer, "Default");
 	mpMusicHandler = CreateModule( cLuxMusicHandler, "Default");
 	mpMessageHandler = CreateModule( cLuxMessageHandler, "Default");
+	mpScreenImageHandler = CreateModule( cLuxScreenImageHandler, "Default");
 	mpEffectHandler = CreateModule( cLuxEffectHandler, "Default");
 	mpCompletionCountHandler = CreateModule( cLuxCompletionCountHandler, "Default"); 
 	mpGlobalDataHandler = CreateModule( cLuxGlobalDataHandler, "Default"); 
@@ -1514,11 +1678,45 @@ void cLuxBase::SetCustomStory(cLuxCustomStorySettings* apCustomStory)
 
 		msProfileSavePath = cString::AddSlashAtEndW(msMainProfileSavePath + _W("custom")) +
 								cString::AddSlashAtEndW(sStoryFolder);
-
-		mpEngine->GetResources()->AddResourceDir(mpCustomStory->msStoryRootFolder, true);
 	}
 	else
 		msProfileSavePath = msMainProfileSavePath;
+
+	//////////////////////////////////////////////
+	// Rebuild resource dirs, using the mod's own resources config if it
+	// provides one (InitCfgFile support), the base config otherwise.
+	cResources* pResources = mpEngine->GetResources();
+	tString sResConfig = msResourceConfigPath;
+	if(mpCustomStory && mpCustomStory->msResourceConfigPath!="")
+		sResConfig = cString::To8Char(mpCustomStory->msStoryRootFolder) + mpCustomStory->msResourceConfigPath;
+
+	pResources->ClearResourceDirs();
+	{
+		tWString sDataDir = cString::AddSlashAtEndW(cString::To16Char(cPlatform::GetDataDir()));
+		pResources->AddResourceDir(_W("core/shaders"),false);
+		pResources->AddResourceDir(_W("core/textures"),false);
+		pResources->AddResourceDir(_W("core/models"),false);
+		pResources->AddResourceDir(sDataDir + _W("core/shaders"),false);
+		pResources->AddResourceDir(sDataDir + _W("core/textures"),false);
+		pResources->AddResourceDir(sDataDir + _W("core/models"),false);
+	}
+	if(sResConfig!="")
+	{
+#ifdef USERDIR_RESOURCES
+		pResources->LoadResourceDirsFile(sResConfig, msUserResourceDir);
+#else
+		pResources->LoadResourceDirsFile(sResConfig);
+#endif
+	}
+	if(mpCustomStory)
+		pResources->AddResourceDir(mpCustomStory->msStoryRootFolder, true);
+
+	//////////////////////////////////////////////
+	// Surface/materials data override
+	if(mpCustomStory && mpCustomStory->msMaterialConfigPath!="")
+		mpEngine->GetPhysics()->LoadSurfaceData(cString::To8Char(mpCustomStory->msStoryRootFolder) + mpCustomStory->msMaterialConfigPath);
+	else
+		mpEngine->GetPhysics()->LoadSurfaceData(msMaterialConfigPath);
 
 	LoadLanguage(msCurrentLanguage, true);
 }
@@ -1546,6 +1744,24 @@ bool cLuxBase::LoadLanguage(const tString& asName, bool abForceReload)
 
 	tString sGameFileName = cString::SetFileExt(asName,"lang");
 	tString sBaseFileName = "base_"+sGameFileName;
+
+	//////////////////////////////
+	// Mods can override the language folders and default lang files
+	tString sGameLanguageFolder = msGameLanguageFolder;
+	tString sBaseLanguageFolder = msBaseLanguageFolder;
+	tString sDefaultGameLanguage = msDefaultGameLanguage;
+	tString sDefaultBaseLanguage = msDefaultBaseLanguage;
+	if(mpCustomStory)
+	{
+		if(mpCustomStory->msGameLanguageFolder!="")
+			sGameLanguageFolder = cString::To8Char(mpCustomStory->msStoryRootFolder) + mpCustomStory->msGameLanguageFolder;
+		if(mpCustomStory->msBaseLanguageFolder!="")
+			sBaseLanguageFolder = cString::To8Char(mpCustomStory->msStoryRootFolder) + mpCustomStory->msBaseLanguageFolder;
+		if(mpCustomStory->msDefaultGameLanguage!="")
+			sDefaultGameLanguage = mpCustomStory->msDefaultGameLanguage;
+		if(mpCustomStory->msDefaultBaseLanguage!="")
+			sDefaultBaseLanguage = mpCustomStory->msDefaultBaseLanguage;
+	}
 
 	////////////////////////////////////////////////////
 	//Clear the resources so we can load other fonts
@@ -1576,15 +1792,15 @@ bool cLuxBase::LoadLanguage(const tString& asName, bool abForceReload)
 	
 	// Main game lang
 #ifdef USERDIR_RESOURCES
-	pResources->AddLanguageFile(msGameLanguageFolder + sGameFileName, true, msUserResourceDir);
+	pResources->AddLanguageFile(sGameLanguageFolder + sGameFileName, true, msUserResourceDir);
 #else
-	pResources->AddLanguageFile(msGameLanguageFolder + sGameFileName, true);
+	pResources->AddLanguageFile(sGameLanguageFolder + sGameFileName, true);
 #endif
 
 #ifdef USERDIR_RESOURCES
-	pResources->AddLanguageFile(msBaseLanguageFolder + sBaseFileName, true, msUserResourceDir);
+	pResources->AddLanguageFile(sBaseLanguageFolder + sBaseFileName, true, msUserResourceDir);
 #else
-	pResources->AddLanguageFile(msBaseLanguageFolder + sBaseFileName, true);
+	pResources->AddLanguageFile(sBaseLanguageFolder + sBaseFileName, true);
 #endif
 
     
@@ -1595,18 +1811,18 @@ bool cLuxBase::LoadLanguage(const tString& asName, bool abForceReload)
 										mpCustomStory->msExtraLangFilePrefix + 
 										mpCustomStory->msDefaultExtraLanguage, false);
 
-	if(sGameFileName != msDefaultGameLanguage)
+	if(sGameFileName != sDefaultGameLanguage)
 #ifdef USERDIR_RESOURCES
-		pResources->AddLanguageFile(msGameLanguageFolder + msDefaultGameLanguage, false, msUserResourceDir);
+		pResources->AddLanguageFile(sGameLanguageFolder + sDefaultGameLanguage, false, msUserResourceDir);
 #else
-		pResources->AddLanguageFile(msGameLanguageFolder + msDefaultGameLanguage, false);
+		pResources->AddLanguageFile(sGameLanguageFolder + sDefaultGameLanguage, false);
 #endif
 
-	if(sBaseFileName != msDefaultBaseLanguage)	
+	if(sBaseFileName != sDefaultBaseLanguage)	
 #ifdef USERDIR_RESOURCES
-		pResources->AddLanguageFile(msBaseLanguageFolder + msDefaultBaseLanguage, false, msUserResourceDir);
+		pResources->AddLanguageFile(sBaseLanguageFolder + sDefaultBaseLanguage, false, msUserResourceDir);
 #else
-		pResources->AddLanguageFile(msBaseLanguageFolder + msDefaultBaseLanguage, false);
+		pResources->AddLanguageFile(sBaseLanguageFolder + sDefaultBaseLanguage, false);
 #endif
 
 	// Refresh all modules with new translation

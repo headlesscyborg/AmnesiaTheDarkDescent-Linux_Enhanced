@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -7,7 +8,7 @@
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version. 
-
+ *
  * Amnesia: The Dark Descent is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
@@ -20,18 +21,11 @@
 #ifndef HPL_MESH_LOADER_FBX_H
 #define HPL_MESH_LOADER_FBX_H
 
-#define K_PLUGIN
-#define K_FBXSDK
-#define K_NODLL
-
-
-#include <fbxsdk.h>
+#include <ufbx.h>
 
 #include "math/MathTypes.h"
 
 #include "resources/MeshLoader.h"
-
-using namespace FBXSDK_NAMESPACE;
 
 namespace hpl {
 
@@ -41,11 +35,10 @@ namespace hpl {
 	class cBone;
 	class cSkeleton;
 	class cAnimation;
-	class cAnimationTrack;
 	class cMeshLoaderMSH;
 
 	//------------------------------------------------------------
-	
+
 	class cSubMeshData
 	{
 	public:
@@ -66,62 +59,6 @@ namespace hpl {
 	typedef tSubMeshDataList::iterator tSubMeshDataListIt;
 	
 	//------------------------------------------------------------
-	
-	class cTakeKeyData
-	{
-	public: 
-		float mfTime;
-		float mfValue;
-	};
-
-	typedef std::vector<cTakeKeyData> tTakeKeyDataVec;
-	typedef tTakeKeyDataVec::iterator tTakeKeyDataVecIt;
-
-	//------------------------------------------------------------
-	
-	class cTempKeyFrameData
-	{
-	public: 
-		float mfTime;
-		cVector3f vTrans;
-		cVector3f vScale;
-		cVector3f vRot;
-		cQuaternion qFinalRot;
-	};
-	
-	typedef std::vector<cTempKeyFrameData> tTempKeyFrameDataVec;
-	
-	//------------------------------------------------------------
-
-	class cExtraVertrices
-	{
-	public:
-		tIntVec mvNewPoints;
-	};
-
-	typedef std::vector<cExtraVertrices> tExtraVertricesVec;
-	typedef tExtraVertricesVec::iterator tExtraVertricesVecIt;
-
-	//------------------------------------------------------------
-
-	class cExtraVtxValue
-	{
-	public:
-		cExtraVtxValue(int idx, const cVector3f& avVal) : mlIndexNum(idx), mvVal(avVal){}
-
-		int mlIndexNum;
-		cVector3f mvVal;
-	};
-
-	typedef std::list<cExtraVtxValue> tExtraVtxValueList;
-	typedef tExtraVtxValueList::iterator tExtraVtxValueListIt;
-	
-	//------------------------------------------------------------
-	
-	typedef std::set<float> tAnimTimeSet;
-	typedef tAnimTimeSet::iterator tAnimTimeSetIt;
-
-	//------------------------------------------------------------
 
 	class cMeshLoaderFBX : public iMeshLoader
 	{
@@ -135,33 +72,21 @@ namespace hpl {
 		virtual cAnimation* LoadAnimation(const tWString& asFile);
 		virtual bool SaveAnimation(cAnimation* apAnimation, const tWString& asFile) { return false; };
 
-		//bool IsSupported(const tWString asFileType);
 	private:
-		cAnimation* LoadAnimations(KFbxScene *apScene,KFbxImporter * apImporter, const tWString& asFile, cSkeleton * apSkeleton);
-		void LoadAnimationRec(KFbxScene *apScene,KFbxNode * apNode,cAnimation* apAnimation, const tString &asAnimStackName, 
-		int alDepth,cVector3f vParentT, cVector3f vParentS, cVector3f vParentR, cSkeleton * apSkeleton);
+		void BuildSkeleton(ufbx_scene *apScene, cSkeleton *apSkeleton);
+		void BuildSkeletonRec(ufbx_node *apNode, cBone *apBone);
+		bool IsBoneNode(ufbx_node *apNode);
+		void FinalizeBoneRec(cBone *apBone, const cMatrixf& a_mtxParentGlobal, const cMatrixf& a_mtxParentGlobalUnscaled);
 
-		void MakeFinalBonesRec(cBone* apBone, cMatrixf a_mtxParentGlobal, cMatrixf a_mtxParentGlobalUnscaled);
+		void LoadSceneRec(tSubMeshDataList* apSubMeshList, cSkeleton *apSkeleton, ufbx_node *apNode, bool abAnimationOnly);
+		void LoadMeshData(tSubMeshDataList* apSubMeshList, cSkeleton *apSkeleton, ufbx_node *apNode, bool abAnimationOnly);
 
-		void LoadSkeletonRec(cBone* apBone,KFbxNode *apNode, int alDepth);
-		void LoadSceneRec(tSubMeshDataList* apSubMeshList,cSkeleton* apSkeleton, cNode3D* apHplNode,KFbxNode *apNode, int alDepth, bool animationOnly);
-		void LoadMeshData(tSubMeshDataList* apSubMeshList,cSkeleton* apSkeleton, cNode3D* apHplNode, KFbxNode *apNode, int alDepth, bool animationOnly);
+		cAnimation* LoadAnimations(ufbx_scene *apScene, const tWString& asFile, cSkeleton *apSkeleton);
 
-		cBone* LoadSkeletonData(cBone* apBone,KFbxNode *apNode, int alDepth);
-
-		const char* GetTabs(int alDepth);
-		const char* GetAttrName(KFbxNodeAttribute::EAttributeType alNum);
-		const char* GetSkelTypeName(KFbxSkeleton::ESkeletonType alNum);
-		const char* GetRotOrderName(ERotationOrder alNum);
-		const char* GetLinkModeName(KFbxLink::ELinkMode alNum);
-
-		bool LoadScene(KFbxSdkManager* pSdkManager, KFbxDocument* pScene, const char* pFilename);
-
-		KFbxSdkManager* mpSdkManager;
+		ufbx_node* FindNodeByName(ufbx_scene *apScene, const char *asName);
 
 		tString msTemp;
 		bool mbLog;
-		bool mbLowLog;
 		bool mbLoadAndSaveMSHFormat;
 
 		cMeshLoaderMSH * mpMeshLoaderMSH;

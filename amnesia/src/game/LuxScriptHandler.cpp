@@ -1,5 +1,6 @@
 /*
  * Copyright © 2009-2020 Frictional Games
+ * Modified 2026 for the unofficial Linux fork - see README.md
  * 
  * This file is part of Amnesia: The Dark Descent.
  * 
@@ -35,6 +36,7 @@
 #include "LuxEffectHandler.h"
 #include "LuxHelpFuncs.h"
 #include "LuxMessageHandler.h"
+#include "LuxScreenImageHandler.h"
 #include "LuxCompletionCountHandler.h"
 #include "LuxGlobalDataHandler.h"
 #include "LuxHintHandler.h"
@@ -426,6 +428,8 @@ void cLuxScriptHandler::InitScriptFunctions()
 	AddFunc("void SetSkyBoxActive(bool abActive)",(void *)SetSkyBoxActive);
 	AddFunc("void SetSkyBoxTexture(string &in asTexture)",(void *)SetSkyBoxTexture);
 	AddFunc("void SetSkyBoxColor(float afR, float afG, float afB, float afA)",(void *)SetSkyBoxColor);
+
+	AddFunc("void ShowScreenImage(string &in asImageName, float afX, float afY, float afScale, bool abUseRelativeCoordinates, float afDuration, float afFadeIn, float afFadeOut)",(void *)ShowScreenImage);
 
 	AddFunc("void UnlockAchievement(string &in asName)", (void *)UnlockAchievement);
 
@@ -1088,6 +1092,14 @@ void __stdcall cLuxScriptHandler::SetSkyBoxColor(float afR, float afG, float afB
 
 //-----------------------------------------------------------------------
 
+void __stdcall cLuxScriptHandler::ShowScreenImage(string& asImageName, float afX, float afY, float afScale, bool abUseRelativeCoordinates, float afDuration, float afFadeIn, float afFadeOut)
+{
+	gpBase->mpScreenImageHandler->ShowImage(asImageName, afX, afY, afScale,
+											abUseRelativeCoordinates, afDuration, afFadeIn, afFadeOut);
+}
+
+//-----------------------------------------------------------------------
+
 void __stdcall cLuxScriptHandler::SetFogActive(bool abActive)
 {
 	cWorld *pWorld = gpBase->mpMapHandler->GetCurrentMap()->GetWorld();
@@ -1191,6 +1203,10 @@ void __stdcall cLuxScriptHandler::AddEffectVoice(string& asVoiceFile, string& as
 		if(pEntity && pEntity->GetBodyNum()>0)
 		{
 			vPos = pEntity->GetBody(0)->GetLocalPosition();
+		}
+		else
+		{
+			Log("AddEffectVoice: position entity '%s' not found for voice '%s'\n", asPosEntity.c_str(), asVoiceFile.c_str());
 		}
 	}
     
