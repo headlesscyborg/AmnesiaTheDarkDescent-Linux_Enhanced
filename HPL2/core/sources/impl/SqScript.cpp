@@ -135,6 +135,7 @@ namespace hpl {
 	{
 		mpScriptEngine->DiscardModule(msModuleName.c_str());
 		mpContext->Release();
+		mpScriptEngine->GarbageCollect();
 	}
 
 	//-----------------------------------------------------------------------
@@ -275,6 +276,17 @@ namespace hpl {
 	bool cSqScript::Run(const tString& asFuncLine)
 	{
 		ExecuteString(mpScriptEngine, asFuncLine.c_str(), mpModule);
+
+		// Each ExecuteString() call compiles a new script function that is
+		// kept alive by a reference held in the engine's garbage collector.
+		// If the GC is never run, the function ids are never freed and the
+		// pool eventually exceeds the 16-bit id range AngelScript assumes.
+		static int lRunCount = 0;
+		if( ++lRunCount >= 100 )
+		{
+			lRunCount = 0;
+			mpScriptEngine->GarbageCollect();
+		}
 
 		return true;
 	}

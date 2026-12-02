@@ -1314,7 +1314,15 @@ bool cLuxBase::InitEngine()
 
 	cRendererDeferred::SetSSAOBufferSizeDiv(mpConfigHandler->mlSSAOResolution==0? 2 : 1);
 	cRendererDeferred::SetSSAONumOfSamples(mpConfigHandler->mlSSAOSamples);
-	cRendererDeferred::SetSSAOLoaded(mpConfigHandler->mbSSAOActive);
+	//The SSAO resources are also needed when ray traced AO is used (it
+	//replaces the screen space SSAO draw but reuses the buffer and blur)
+	cRendererDeferred::SetSSAOLoaded(	mpConfigHandler->mbSSAOActive ||
+										(mpConfigHandler->mbRayTracing && mpConfigHandler->mbRTAmbientOcclusion));
+	cRendererDeferred::SetRTAmbientOcclusion(mpConfigHandler->mbRTAmbientOcclusion);
+	cRendererDeferred::SetRTShadows(mpConfigHandler->mbRTShadows);
+	cRendererDeferred::SetRTShadowsAllLights(mpConfigHandler->mbRTShadowsAllLights);
+	cRendererDeferred::SetRTReflections(mpConfigHandler->mbRTReflections);
+	cRendererDeferred::SetRTQuality(mpConfigHandler->mlRTQuality);
 	cRendererDeferred::SetGBufferType((eDeferredGBuffer)mpMainConfig->GetInt("Graphics","GBufferType", eDeferredGBuffer_32Bit));
 	cRendererDeferred::SetNumOfGBufferTextures(mpMainConfig->GetInt("Graphics","NumOfGBufferTextures", 3));
 	cRendererDeferred::SetEdgeSmoothLoaded(mpConfigHandler->mbEdgeSmooth);
@@ -1322,8 +1330,14 @@ bool cLuxBase::InitEngine()
 	cRendererDeferred::SetOcclusionTestLargeLights(mpConfigHandler->mbOcclusionTestLights);
 
 	iLowLevelGraphics::SetForceShaderModel3And4Off(mpConfigHandler->mbForceShaderModel3And4Off);
+	iLowLevelGraphics::SetVulkanRequested(mpConfigHandler->mbUseVulkan);
+	iLowLevelGraphics::SetRayTracingRequested(mpConfigHandler->mbRayTracing);
 
 	//Other vars
+	vars.mGame.mlUpdateRate = mpMainConfig->GetInt("Engine","UpdateRate", 60);
+	if(vars.mGame.mlUpdateRate < 15) vars.mGame.mlUpdateRate = 15;
+	if(vars.mGame.mlUpdateRate > 1000) vars.mGame.mlUpdateRate = 1000;
+
 	cResources::SetForceCacheLoadingAndSkipSaving(mpConfigHandler->mbForceCacheLoadingAndSkipSaving);
 	cResources::SetCreateAndLoadCompressedMaps(false);
 	//cResources::SetCreateAndLoadCompressedMaps(mbPTestActivated || mpConfigHandler->mbCreateAndLoadCompressedMaps);

@@ -78,6 +78,12 @@ namespace hpl {
 	float cRendererDeferred::mfSSAOSkipEdgeLimit = 3.0f;
 	eDeferredSSAO cRendererDeferred::mSSAOType = eDeferredSSAO_OnColorBuffer;
 	bool cRendererDeferred::mbEdgeSmoothLoaded = false;
+
+	bool cRendererDeferred::mbRTAmbientOcclusion = false;
+	bool cRendererDeferred::mbRTShadows = false;
+	bool cRendererDeferred::mbRTShadowsAllLights = false;
+	bool cRendererDeferred::mbRTReflections = false;
+	int cRendererDeferred::mlRTQuality = 1;
 	
 	//debug
 	bool cRendererDeferred::mbOcclusionTestLargeLights = true;
@@ -108,8 +114,9 @@ namespace hpl {
 	#define eFeature_Light_Gobo				eFlagBit_4
 	#define eFeature_Light_DivideInFrag		eFlagBit_5
 	#define eFeature_Light_ShadowMap		eFlagBit_6
+	#define eFeature_Light_RTShadow			eFlagBit_7
 	
-	#define kLightFeatureNum 7
+	#define kLightFeatureNum 8
 
 	cProgramComboFeature gvLightFeatureVec[] =
 	{
@@ -120,6 +127,7 @@ namespace hpl {
 		cProgramComboFeature("UseGobo", kPC_FragmentBit),
 		cProgramComboFeature("DivideInFrag", kPC_FragmentBit | kPC_VertexBit),
 		cProgramComboFeature("UseShadowMap", kPC_FragmentBit, eFeature_Light_SpotLight),
+		cProgramComboFeature("UseRTShadow", kPC_FragmentBit),
 	};
 
 	//////////////////////////////////////////////////////////////////////////
@@ -196,6 +204,11 @@ namespace hpl {
 		mlMaxBatchLights = 100;
 
 		mbReflectionTextureCleared = false;
+
+		mpRTShadowMaskTexture = NULL;
+		mpRTShadowMaskBuffer = NULL;
+		mpRTSceneColorTexture = NULL;
+
 	}
 
 	//-----------------------------------------------------------------------
@@ -748,6 +761,15 @@ namespace hpl {
 			mpGraphics->DestroyGpuProgram(mpSSAORenderProgram);
 		}
 
+		/////////////////////////
+		//RT shadow mask (lazily created)
+		if(mpRTShadowMaskBuffer) mpGraphics->DestroyFrameBuffer(mpRTShadowMaskBuffer);
+		if(mpRTShadowMaskTexture) mpGraphics->DestroyTexture(mpRTShadowMaskTexture);
+		if(mpRTSceneColorTexture) mpGraphics->DestroyTexture(mpRTSceneColorTexture);
+		mpRTShadowMaskBuffer = NULL;
+		mpRTShadowMaskTexture = NULL;
+		mpRTSceneColorTexture = NULL;
+
 		/////////////////////////////
 		// Edge smooth
 		if(mbEdgeSmoothLoaded)
@@ -891,6 +913,35 @@ namespace hpl {
 		}
 		
 		RenderGbuffer();
+
+		//////////////////////////////
+		// Ray tracing scene collection
+		// Queue the opaque diffuse objects for the frame's RT effects. Alpha
+		// tested (Trans) materials are skipped so foliage does not occlude.
+		// Phase B also adds the off screen shadow casters of every light that
+		// gets a ray traced shadow; a shadow ray only works when its caster
+		// is in the TLAS even when the caster is off screen.
+		if(	mpCurrentSettings->mbIsReflection==false &&
+			mpLowLevelGraphics->GetRayTracingActive() &&
+			(mbRTAmbientOcclusion || mbRTShadows || mbRTReflections))
+		{
+			mpLowLevelGraphics->RT_BeginScene(	mpCurrentFrustum->GetViewMatrix(), mpCurrentFrustum->GetProjectionMatrix(),
+												mpCurrentFrustum->GetFarPlane());
+			tRenderableSet setRTObjects;
+			cRenderableVecIterator diffuseIt = mpCurrentRenderList->GetArrayIterator(eRenderListType_Diffuse);
+			while(diffuseIt.HasNext())
+			{
+				iRenderable *pObject = diffuseIt.Next();
+				cMaterial *pMaterial = pObject->GetMaterial();
+				if(pMaterial==NULL || pMaterial->GetAlphaMode() != eMaterialAlphaMode_Solid) continue;
+				setRTObjects.insert(pObject);
+				bool bShadowCaster = CheckObjectIsVisible(pObject, eRenderableFlag_ShadowCaster);
+				mpLowLevelGraphics->RT_AddInstance(pObject->GetVertexBuffer(), pObject->GetModelMatrixPtr(), bShadowCaster);
+			}
+
+			if(mbRTShadows) CollectRTShadowCasters(setRTObjects);
+		}
+
 		if(mbDebugRenderFrameBuffers)
 		{
 			RenderGbufferContent();
@@ -916,6 +967,23 @@ namespace hpl {
 
 
 		RenderIllumination();
+
+		//////////////////////////////////////
+		//Ray traced reflections. Copy the lit accumulation buffer and add
+		//traced reflections on top of it; reflection passes keep stock
+		//behaviour.
+		if(	mpCurrentSettings->mbIsReflection==false &&
+			mpLowLevelGraphics->GetRayTracingActive() &&
+			mbRTReflections &&
+			EnsureRTSceneColorTexture())
+		{
+			CopyFrameBufferToTexure(	mpRTSceneColorTexture, cVector2l(0,0), mvScreenSize,
+										cVector2l(0,0), true);
+			mpLowLevelGraphics->RT_RenderReflections(	mpAccumBuffer, GetBufferTexture(1), GetBufferTexture(2),
+														mlNumOfGBufferTextures > 3 ? GetBufferTexture(3) : NULL,
+														mpRTSceneColorTexture, mvScreenSize,
+														2.0f, 15.0f, GetRTReflectionRayCount());
+		}
 
 		RenderFog();
 		RenderFullScreenFog();
@@ -1083,11 +1151,19 @@ namespace hpl {
 
 	void cRendererDeferred::RenderSSAO()
 	{
+		// Ray traced AO replaces the screen space SSAO draw when active and
+		// is applied ambient only through the box lights.
+		bool bRTAO =	mbRTAmbientOcclusion && mpCurrentSettings->mbIsReflection==false &&
+						mpLowLevelGraphics->GetRayTracingActive();
+
 		//If not active or loaded, return.
-		if(mbSSAOLoaded==false || mpCurrentSettings->mbSSAOActive==false) return;
-		
+		if(mbSSAOLoaded==false) return;
+		if(bRTAO==false && mpCurrentSettings->mbSSAOActive==false) return;
+
+		eDeferredSSAO ssaoType = bRTAO ? eDeferredSSAO_InBoxLight : mSSAOType;
+
 		//Check so any box lights are to be rendered, else return
-		if(mSSAOType == eDeferredSSAO_InBoxLight)
+		if(ssaoType == eDeferredSSAO_InBoxLight)
 		{
 			if(	mvSortedLights[eDeferredLightList_Box_StencilFront_RenderBack].empty() &&
 				mvSortedLights[eDeferredLightList_Box_RenderBack].empty())
@@ -1104,7 +1180,7 @@ namespace hpl {
 		cVector2f vQuadSize = cVector2f(mfFarRight*2,mfFarTop*2);
 
 		iTexture *pGBufferDepthTexture = GetBufferTexture(2);
-		
+
 		cVector2f vGBufferDepthSize = cVector2f((float)pGBufferDepthTexture->GetWidth(), (float)pGBufferDepthTexture->GetHeight());
 		cVector2f vSSAOSize = cVector2f((float)mpSSAOTexture->GetWidth(), (float)mpSSAOTexture->GetHeight());
 
@@ -1138,23 +1214,34 @@ namespace hpl {
 		//////////////////////////////
 		// Render SSAO
 		SetFrameBuffer(mpSSAOBuffer);
-		SetTexture(0,mpLinearDepthTexture);
-		SetTexture(1,mpSSAOScatterDisk);
-
-
-		if(mpSSAORenderProgram)
+		if(bRTAO)
 		{
-			mpSSAORenderProgram->SetFloat(kVar_afFarPlane, mfFarPlane);
-			mpSSAORenderProgram->SetFloat(kVar_afScatterLengthMul, mfSSAOScatterLengthMul);
-			mpSSAORenderProgram->SetVec2f(kVar_avScatterLengthLimits, mfSSAOScatterLengthMin,mfSSAOScatterLengthMax);
-			mpSSAORenderProgram->SetVec2f(kVar_avScreenSize,vSSAOSize);
-			mpSSAORenderProgram->SetFloat(kVar_afDepthDiffMul, mfSSAODepthDiffMul);
-			mpSSAORenderProgram->SetFloat(kVar_afSkipEdgeLimit, mfSSAOSkipEdgeLimit);
+			// Ray traced AO, written straight into the SSAO texture. The
+			// output convention matches the SSAO program (light factor 0-1).
+			mpLowLevelGraphics->RT_RenderAO(	mpSSAOBuffer, GetBufferTexture(1), pGBufferDepthTexture,
+											cVector2l((int)vSSAOSize.x, (int)vSSAOSize.y),
+											0.6f, 1.0f, GetRTAORayCount());
 		}
+		else
+		{
+			SetTexture(0,mpLinearDepthTexture);
+			SetTexture(1,mpSSAOScatterDisk);
 
-		SetProgram(mpSSAORenderProgram);
 
-		DrawQuad(vQuadPos, vQuadSize,0, vSSAOSize,true);
+			if(mpSSAORenderProgram)
+			{
+				mpSSAORenderProgram->SetFloat(kVar_afFarPlane, mfFarPlane);
+				mpSSAORenderProgram->SetFloat(kVar_afScatterLengthMul, mfSSAOScatterLengthMul);
+				mpSSAORenderProgram->SetVec2f(kVar_avScatterLengthLimits, mfSSAOScatterLengthMin,mfSSAOScatterLengthMax);
+				mpSSAORenderProgram->SetVec2f(kVar_avScreenSize,vSSAOSize);
+				mpSSAORenderProgram->SetFloat(kVar_afDepthDiffMul, mfSSAODepthDiffMul);
+				mpSSAORenderProgram->SetFloat(kVar_afSkipEdgeLimit, mfSSAOSkipEdgeLimit);
+			}
+
+			SetProgram(mpSSAORenderProgram);
+
+			DrawQuad(vQuadPos, vQuadSize,0, vSSAOSize,true);
+		}
 
 
 		//////////////////////////////
@@ -1204,7 +1291,7 @@ namespace hpl {
 
 		/////////////////////////////
 		// Render SSAO to color if correct mode is set.
-		if(mSSAOType == eDeferredSSAO_OnColorBuffer)
+		if(ssaoType == eDeferredSSAO_OnColorBuffer)
 		{
 			SetChannelMode(eMaterialChannelMode_RGB);
 			SetGBuffer(eGBufferComponents_Color);
@@ -1434,6 +1521,13 @@ namespace hpl {
 			}
 		}
 
+		//Ray traced shadow mask, mutually exclusive with the shadow map
+		//(mpShadowTexture is only set by RenderLightShadowMap)
+		if(apLightData->mbRTShadow)
+		{
+			lFlags |= eFeature_Light_RTShadow;
+		}
+
 		/////////////////////////
 		//Program
 		iGpuProgram *pProgram = mpProgramManager->GenerateProgram(eDefferredProgramMode_Lights, lFlags);
@@ -1448,6 +1542,10 @@ namespace hpl {
 		SetTexture(4,pLight->GetFalloffMap());
 		
 		if(pLight->GetGoboTexture())		SetTexture(5, pLight->GetGoboTexture());
+
+		//Unit 6 is the shadow map slot for spot lights and free for point
+		//lights; the ray traced mask goes there for both.
+		if(apLightData->mbRTShadow) SetTexture(6, mpRTShadowMaskTexture);
 		
 		////////////////////////
 		// Point light specific
@@ -1515,7 +1613,192 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	
+	bool cRendererDeferred::EnsureRTShadowMaskBuffer()
+	{
+		if(mpRTShadowMaskBuffer) return true;
+
+		//The mask is a full screen single channel render texture. R8 maps to
+		//the engine's Luminance format.
+		mpRTShadowMaskTexture = CreateRenderTexture("RTShadowMask", mvScreenSize, ePixelFormat_Luminance, eTextureFilter_Nearest);
+		if(mpRTShadowMaskTexture==NULL) return false;
+		mpRTShadowMaskTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+
+		mpRTShadowMaskBuffer = mpGraphics->CreateFrameBuffer("RTShadowMask");
+		mpRTShadowMaskBuffer->SetTexture2D(0, mpRTShadowMaskTexture);
+		if(mpRTShadowMaskBuffer->CompileAndValidate()==false)
+		{
+			mpGraphics->DestroyFrameBuffer(mpRTShadowMaskBuffer);
+			mpGraphics->DestroyTexture(mpRTShadowMaskTexture);
+			mpRTShadowMaskBuffer = NULL;
+			mpRTShadowMaskTexture = NULL;
+			return false;
+		}
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cRendererDeferred::EnsureRTSceneColorTexture()
+	{
+		if(mpRTSceneColorTexture) return true;
+
+		//Screen sized copy target for the accumulation buffer, sampled by
+		//the RT reflection pass for on screen hit shading.
+		mpRTSceneColorTexture = CreateRenderTexture("RTSceneColor", mvScreenSize, ePixelFormat_RGBA, eTextureFilter_Nearest);
+		if(mpRTSceneColorTexture==NULL) return false;
+		mpRTSceneColorTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::RenderLightRTShadow(cDeferredLight* apLightData)
+	{
+		iLight *pLight = apLightData->mpLight;
+
+		if(EnsureRTShadowMaskBuffer())
+		{
+			mpLowLevelGraphics->RT_RenderShadowMask(	mpRTShadowMaskBuffer,
+													GetBufferTexture(1), GetBufferTexture(2),
+													mvScreenSize, apLightData->mClipRect,
+													pLight->GetWorldPosition(), pLight->GetRadius(),
+													0.05f, GetRTShadowRayCount());
+		}
+
+		//Reset to previous frame buffer
+		SetAccumulationBuffer();
+
+		//Set back G-buffer textures
+		for(int i=0; i<mlNumOfGBufferTextures; ++i) SetTexture(i, GetBufferTexture(i));
+
+		//Reset render states (same contract as RenderLightShadowMap)
+		SetDepthTestFunc(eDepthTestFunc_GreaterOrEqual);
+
+		SetDepthWrite(false);
+		SetChannelMode(eMaterialChannelMode_RGBA);
+		SetBlendMode(eMaterialBlendMode_Add);
+		SetAlphaMode(eMaterialAlphaMode_Solid);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::GetRTShadowCastersInSphere(	iRenderableContainerNode *apNode, const cVector3f &avLightPos,
+														float afRadius, tRenderableVec &avCasters)
+	{
+		apNode->UpdateBeforeUse();
+
+		//////////////////////////////
+		// Skip nodes outside the light volume. The node's bounding sphere
+		// fully contains its objects so sphere-vs-sphere is a safe cull.
+		if(apNode->GetParent())
+		{
+			if(	cMath::CheckSphereIntersection(avLightPos, afRadius, apNode->GetCenter(), apNode->GetRadius())==false ||
+				CheckNodeIsVisible(apNode)==false)
+			{
+				return;
+			}
+		}
+
+		////////////////////////
+		//Iterate children
+		if(apNode->HasChildNodes())
+		{
+			for(tRenderableContainerNodeListIt childIt = apNode->GetChildNodeList()->begin(); childIt != apNode->GetChildNodeList()->end(); ++childIt)
+			{
+				GetRTShadowCastersInSphere(*childIt, avLightPos, afRadius, avCasters);
+			}
+		}
+
+		/////////////////////////////
+		//Iterate objects
+		if(apNode->HasObjects())
+		{
+			for(tRenderableListIt it = apNode->GetObjectList()->begin(); it != apNode->GetObjectList()->end(); ++it)
+			{
+				iRenderable *pObject = *it;
+
+				//Same checks as the shadow map path plus the solid alpha mode
+				//RT needs (ray queries cannot alpha test)
+				if(	CheckObjectIsVisible(pObject, eRenderableFlag_ShadowCaster)==false ||
+					pObject->GetMaterial() == NULL ||
+					pObject->GetMaterial()->GetType()->IsTranslucent() ||
+					pObject->GetMaterial()->GetAlphaMode() != eMaterialAlphaMode_Solid)
+				{
+					continue;
+				}
+
+				cBoundingVolume *pBV = pObject->GetBoundingVolume();
+				if(cMath::CheckSphereIntersection(avLightPos, afRadius, pBV->GetWorldCenter(), pBV->GetRadius())==false)
+					continue;
+
+				avCasters.push_back(pObject);
+			}
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::CollectRTShadowCasters(tRenderableSet &aAddedObjects)
+	{
+		if(mpCurrentSettings->mbRenderShadows==false) return;
+
+		tRenderableVec vCasters;
+
+		for(size_t i=0; i<mvTempDeferredLights.size(); ++i)
+		{
+			cDeferredLight *pLightData = mvTempDeferredLights[i];
+			iLight *pLight = pLightData->mpLight;
+			eLightType lightType = pLight->GetLightType();
+
+			vCasters.resize(0);
+			if(lightType == eLightType_Spot)
+			{
+				//Same rules as the shadow map path minus the distance based
+				//resolution cutoffs; RT shadow cost does not depend on the
+				//shadow map resolution.
+				if(pLight->GetCastShadows()==false) continue;
+				pLightData->mbRTShadow = true;
+
+				cLightSpot *pSpotLight = static_cast<cLightSpot*>(pLight);
+				if(pLight->GetShadowCastersAffected() & eObjectVariabilityFlag_Dynamic)
+					GetShadowCasters(mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Dynamic), vCasters, pSpotLight->GetFrustum());
+				if(pLight->GetShadowCastersAffected() & eObjectVariabilityFlag_Static)
+					GetShadowCasters(mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Static), vCasters, pSpotLight->GetFrustum());
+			}
+			else if(lightType == eLightType_Point)
+			{
+				if(pLight->GetCastShadows()==false && mbRTShadowsAllLights==false) continue;
+				pLightData->mbRTShadow = true;
+
+				cVector3f vLightPos = pLight->GetBoundingVolume()->GetWorldCenter();
+				float fRadius = pLight->GetRadius();
+				if(pLight->GetShadowCastersAffected() & eObjectVariabilityFlag_Dynamic)
+					GetRTShadowCastersInSphere(mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Dynamic)->GetRoot(), vLightPos, fRadius, vCasters);
+				if(pLight->GetShadowCastersAffected() & eObjectVariabilityFlag_Static)
+					GetRTShadowCastersInSphere(mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Static)->GetRoot(), vLightPos, fRadius, vCasters);
+			}
+			else
+			{
+				continue;	//box lights never cast shadows
+			}
+
+			////////////////////////////
+			// Add new casters to the scene, skipping objects already added
+			for(size_t obj=0; obj<vCasters.size(); ++obj)
+			{
+				iRenderable *pObject = vCasters[obj];
+				if(aAddedObjects.count(pObject)) continue;
+				cMaterial *pMaterial = pObject->GetMaterial();
+				if(pMaterial==NULL || pMaterial->GetAlphaMode() != eMaterialAlphaMode_Solid) continue;
+				aAddedObjects.insert(pObject);
+				mpLowLevelGraphics->RT_AddInstance(pObject->GetVertexBuffer(), pObject->GetModelMatrixPtr(), true);
+			}
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+
 	iVertexBuffer* cRendererDeferred::GetLightShape(iLight *apLight, eDeferredShapeQuality aQuality)
 	{	
 		///////////////////
@@ -2013,6 +2296,11 @@ namespace hpl {
 				SetDepthTest(false);
 			SetChannelMode(eMaterialChannelMode_None);
 			SetStencil(eStencilFunc_Always,0xFF,0xFF,eStencilOp_Keep,eStencilOp_Keep,eStencilOp_Replace);
+			if(mbDepthCullLights)
+			{
+				mpLowLevelGraphics->SetPolygonOffsetActive(true);
+				mpLowLevelGraphics->SetPolygonOffset(1.0f, 1.0f);
+			}
 			for(int i=0; i<lIterations; ++i)
 			{
 				cDeferredLight* pLightData = mvSortedLights[eDeferredLightList_StencilBack_ScreenQuad][lStartLight + i];
@@ -2054,7 +2342,12 @@ namespace hpl {
 
 				//////////////////
 				// Render shadow (if light is caster)
-				if(pLightData->mbCastShadows && SetupShadowMapRendering(pLight))
+				if(pLightData->mbRTShadow)
+				{
+					//Ray traced shadow mask; states restored inside
+					RenderLightRTShadow(pLightData);
+				}
+				else if(pLightData->mbCastShadows && SetupShadowMapRendering(pLight))
 				{
 					if(mbDepthCullLights) 
 					{
@@ -2134,6 +2427,7 @@ namespace hpl {
 				ClearFrameBuffer(eClearFrameBufferFlag_Stencil,true);
 			}
 		}
+		if(mbDepthCullLights) mpLowLevelGraphics->SetPolygonOffsetActive(false);
 		
 		////////////////////////////////////////
 		// Reset things needed
@@ -2184,6 +2478,11 @@ namespace hpl {
 			SetChannelMode(eMaterialChannelMode_None);
 			SetCullMode(eCullMode_CounterClockwise);
 			SetStencil(eStencilFunc_Always,0xFF,0xFF,eStencilOp_Keep,eStencilOp_Replace,eStencilOp_Keep);
+			if(mbDepthCullLights)
+			{
+				mpLowLevelGraphics->SetPolygonOffsetActive(true);
+				mpLowLevelGraphics->SetPolygonOffset(-1.0f, -1.0f);
+			}
 			for(int i=0; i<lIterations; ++i)
 			{
 				cDeferredLight* pLightData = mvSortedLights[eDeferredLightList_StencilFront_RenderBack][lStartLight + i];
@@ -2215,6 +2514,7 @@ namespace hpl {
 			SetChannelMode(eMaterialChannelMode_RGBA);
 			SetCullMode(eCullMode_Clockwise);
 			SetStencilWriteMask(0xFF);
+			if(mbDepthCullLights)	mpLowLevelGraphics->SetPolygonOffset(1.0f, 1.0f);
 			for(int i=0; i<lIterations; ++i)
 			{
 				cDeferredLight* pLightData = mvSortedLights[eDeferredLightList_StencilFront_RenderBack][lStartLight + i];
@@ -2222,7 +2522,12 @@ namespace hpl {
 				
 				//////////////////
 				// Render shadow (if light is caster)
-				if(pLightData->mbCastShadows && SetupShadowMapRendering(pLight))
+				if(pLightData->mbRTShadow)
+				{
+					//Ray traced shadow mask; states restored inside
+					RenderLightRTShadow(pLightData);
+				}
+				else if(pLightData->mbCastShadows && SetupShadowMapRendering(pLight))
 				{
 					//Setup render modes for shadow map rendering
 					SetCullMode(eCullMode_CounterClockwise);
@@ -2234,6 +2539,11 @@ namespace hpl {
 					//Reset render settings to previous
 					SetStencilActive(true);
 					SetCullMode(eCullMode_Clockwise);
+					if(mbDepthCullLights)
+					{
+						mpLowLevelGraphics->SetPolygonOffsetActive(true);
+						mpLowLevelGraphics->SetPolygonOffset(1.0f, 1.0f);
+					}
 				}
 				
 				//////////////////
@@ -2288,6 +2598,7 @@ namespace hpl {
 				ClearFrameBuffer(eClearFrameBufferFlag_Stencil,true);
 			}
 		}
+		if(mbDepthCullLights) mpLowLevelGraphics->SetPolygonOffsetActive(false);
 
 		////////////////////////////////////////
 		// Reset things needed
@@ -2315,6 +2626,11 @@ namespace hpl {
 		/////////////////////////////
 		//Render back of light geometry, checking depth
 		SetChannelMode(eMaterialChannelMode_RGBA);
+		if(mbDepthCullLights)
+		{
+			mpLowLevelGraphics->SetPolygonOffsetActive(true);
+			mpLowLevelGraphics->SetPolygonOffset(1.0f, 1.0f);
+		}
 		for(size_t i=0; i<mvSortedLights[eDeferredLightList_RenderBack].size(); ++i)
 		{
 			cDeferredLight* pLightData = mvSortedLights[eDeferredLightList_RenderBack][i];
@@ -2322,7 +2638,12 @@ namespace hpl {
 
 			//////////////////
 			// Render shadow (if light is caster)
-			if(pLightData->mbCastShadows && SetupShadowMapRendering(pLight))
+			if(pLightData->mbRTShadow)
+			{
+				//Ray traced shadow mask; states restored inside
+				RenderLightRTShadow(pLightData);
+			}
+			else if(pLightData->mbCastShadows && SetupShadowMapRendering(pLight))
 			{
 				//Setup render modes for shadow map rendering
 				SetCullMode(eCullMode_CounterClockwise);
@@ -2332,6 +2653,11 @@ namespace hpl {
 
 				//Reset render settings to previous
 				SetCullMode(eCullMode_Clockwise);
+				if(mbDepthCullLights)
+				{
+					mpLowLevelGraphics->SetPolygonOffsetActive(true);
+					mpLowLevelGraphics->SetPolygonOffset(1.0f, 1.0f);
+				}
 			}
 
 			//////////////////
@@ -2356,6 +2682,7 @@ namespace hpl {
 			//Draw the light
 			DrawCurrent();
 		}
+		if(mbDepthCullLights) mpLowLevelGraphics->SetPolygonOffsetActive(false);
 		if(mbLog) Log("Rendering Lights RenderBack End\n---\n");
 	}
 
@@ -2368,8 +2695,13 @@ namespace hpl {
 
 		cLightBox *pLightBox = static_cast<cLightBox*>(pLight);
 
-		//Get correct program, depending if ssao is used or not.
-		int lProgramNum =	(mbSSAOLoaded && mpCurrentSettings->mbSSAOActive && mSSAOType == eDeferredSSAO_InBoxLight) ? 1 :0;
+		//Get correct program, depending if ssao is used or not. Ray traced AO
+		//always applies through the box lights (ambient only), even when the
+		//screen space SSAO option is off.
+		int lProgramNum =	(mbSSAOLoaded &&
+							((mpCurrentSettings->mbSSAOActive && mSSAOType == eDeferredSSAO_InBoxLight) ||
+							 (mbRTAmbientOcclusion && mpCurrentSettings->mbIsReflection==false &&
+								mpLowLevelGraphics->GetRayTracingActive()))) ? 1 :0;
 
 		//Set up texture
 		if(lProgramNum == 1) SetTexture(5, mpSSAOTexture);
@@ -2441,6 +2773,11 @@ namespace hpl {
 			SetChannelMode(eMaterialChannelMode_None);
 			SetCullMode(eCullMode_CounterClockwise);
 			SetStencil(eStencilFunc_Always,0xFF,0xFF,eStencilOp_Keep,eStencilOp_Replace,eStencilOp_Keep);
+			if(mbDepthCullLights)
+			{
+				mpLowLevelGraphics->SetPolygonOffsetActive(true);
+				mpLowLevelGraphics->SetPolygonOffset(-1.0f, -1.0f);
+			}
 			for(int i=0; i<lIterations; ++i)
 			{
 				cDeferredLight* pLightData = mvSortedLights[eDeferredLightList_Box_StencilFront_RenderBack][lStartLight + i];
@@ -2464,6 +2801,7 @@ namespace hpl {
 			SetChannelMode(eMaterialChannelMode_RGBA);
 			SetCullMode(eCullMode_Clockwise);
 			SetStencilWriteMask(0xFF);
+			if(mbDepthCullLights)	mpLowLevelGraphics->SetPolygonOffset(1.0f, 1.0f);
 			for(int i=0; i<lIterations; ++i)
 			{
 				cDeferredLight* pLightData = mvSortedLights[eDeferredLightList_Box_StencilFront_RenderBack][lStartLight + i];
@@ -2478,6 +2816,7 @@ namespace hpl {
 				
 				RenderBoxLight(pLightData);
 			}
+			if(mbDepthCullLights) mpLowLevelGraphics->SetPolygonOffsetActive(false);
 
 			/////////////////////////////
 			//Prepare for next iteration (if any)
@@ -2518,12 +2857,18 @@ namespace hpl {
 		
 		/////////////////////////////
 		//Render back of light geometry, checking depth
+		if(mbDepthCullLights)
+		{
+			mpLowLevelGraphics->SetPolygonOffsetActive(true);
+			mpLowLevelGraphics->SetPolygonOffset(1.0f, 1.0f);
+		}
 		for(size_t i=0; i<mvSortedLights[eDeferredLightList_Box_RenderBack].size(); ++i)
 		{
 			cDeferredLight* pLightData = mvSortedLights[eDeferredLightList_Box_RenderBack][i];
 
 			RenderBoxLight(pLightData);
 		}
+		if(mbDepthCullLights) mpLowLevelGraphics->SetPolygonOffsetActive(false);
 
 		//Reset what is needed.
 		SetBlendMode(eMaterialBlendMode_Add);

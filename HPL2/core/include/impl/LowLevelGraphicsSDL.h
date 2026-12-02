@@ -395,6 +395,8 @@ namespace hpl {
 
 		unsigned int mlBatchArraySize;
 
+		void GrowBatchArrays();
+
 		//////////////////////////////////////
 		//Texture
 		GLenum mvCurrentTextureTarget[kMaxTextureUnits];

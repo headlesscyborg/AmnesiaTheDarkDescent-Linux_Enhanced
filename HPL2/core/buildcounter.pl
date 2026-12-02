@@ -55,10 +55,15 @@ $header =~ s/\n/\r\n/gms;
 
 my $full = $INCDIR.'/'.$PREFIX.'BuildID_'.$APPNAME.'.h';
 
-print 'Writing '.$full."\n";
-open DAFILE, ">$full" or die("Unable to open $full");
-print DAFILE $header;
-close DAFILE;
+# The declaration header is constant and tracked in version control. Rewriting
+# it on every build only creates line-ending noise in the working tree, so only
+# generate it when it is missing (for example when using the script standalone).
+if (! -e $full) {
+	print 'Writing '.$full."\n";
+	open DAFILE, ">$full" or die("Unable to open $full");
+	print DAFILE $header;
+	close DAFILE;
+}
 
 $full = $SRCDIR.'/BuildID_'.$APPNAME.'_'.$OSTAG.'.cpp';
 print 'Writing '.$full."\n";

@@ -923,6 +923,12 @@ namespace hpl {
 		static cMatrixf MatrixInverse(const cMatrixf &a_mtxA);
 
 		/**
+		 * Gets the inverse of an affine matrix (last row 0,0,0,1). Much cheaper
+		 * than MatrixInverse; result is identical for affine input.
+		 */
+		static cMatrixf MatrixInverseAffine(const cMatrixf &a_mtxA);
+
+		/**
 		 * A mirror matrix for a plane
 		 */
 		static cMatrixf MatrixPlaneMirror(const cPlanef &aPlane);

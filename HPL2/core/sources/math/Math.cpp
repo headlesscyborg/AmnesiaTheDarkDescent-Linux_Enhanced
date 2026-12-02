@@ -2453,6 +2453,40 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	cMatrixf cMath::MatrixInverseAffine(const cMatrixf &a_mtxA)
+	{
+		//Invert the upper 3x3 (rotation/scale/shear) via adjugate/determinant,
+		//then fold the translation column through it.
+		const float *m = a_mtxA.v;
+		float fDet =
+			m[0]*(m[5]*m[10] - m[6]*m[9]) -
+			m[1]*(m[4]*m[10] - m[6]*m[8]) +
+			m[2]*(m[4]*m[9]  - m[5]*m[8]);
+		float fInv = 1.0f / fDet;
+
+		cMatrixf mtxOut;
+		float *o = mtxOut.v;
+		o[0] =  (m[5]*m[10] - m[6]*m[9])  * fInv;
+		o[1] = -(m[1]*m[10] - m[2]*m[9])  * fInv;
+		o[2] =  (m[1]*m[6]  - m[2]*m[5])  * fInv;
+		o[4] = -(m[4]*m[10] - m[6]*m[8])  * fInv;
+		o[5] =  (m[0]*m[10] - m[2]*m[8])  * fInv;
+		o[6] = -(m[0]*m[6]  - m[2]*m[4])  * fInv;
+		o[8] =  (m[4]*m[9]  - m[5]*m[8])  * fInv;
+		o[9] = -(m[0]*m[9]  - m[1]*m[8])  * fInv;
+		o[10] = (m[0]*m[5]  - m[1]*m[4])  * fInv;
+
+		o[3] = -(o[0]*m[3] + o[1]*m[7] + o[2]*m[11]);
+		o[7] = -(o[4]*m[3] + o[5]*m[7] + o[6]*m[11]);
+		o[11] = -(o[8]*m[3] + o[9]*m[7] + o[10]*m[11]);
+
+		o[12] = o[13] = o[14] = 0.0f;
+		o[15] = 1.0f;
+		return mtxOut;
+	}
+
+	//-----------------------------------------------------------------------
+
 	cMatrixf cMath::MatrixPlaneMirror(const cPlanef &aPlane)
 	{
 		return	cMatrixf(	1-2*aPlane.a*aPlane.a,	-2*aPlane.b*aPlane.a,	-2*aPlane.c*aPlane.a,	-2*aPlane.a*aPlane.d,

@@ -101,6 +101,15 @@ void cLuxConfigHandler::LoadMainConfig()
 	mbWorldReflection = gpBase->mpMainConfig->GetBool("Graphics", "WorldReflection", true);
 	mbRefraction =		gpBase->mpMainConfig->GetBool("Graphics", "Refraction", true);
 	mbEdgeSmooth =		gpBase->mpMainConfig->GetBool("Graphics", "EdgeSmooth", false);
+	mbUseVulkan =		gpBase->mpMainConfig->GetBool("Graphics", "UseVulkan", false);
+	mbRayTracing =		gpBase->mpMainConfig->GetBool("Graphics", "RayTracing", false);
+	mbRTAmbientOcclusion = gpBase->mpMainConfig->GetBool("Graphics", "RTAmbientOcclusion", true);
+	mbRTShadows =		gpBase->mpMainConfig->GetBool("Graphics", "RTShadows", false);
+	mbRTShadowsAllLights = gpBase->mpMainConfig->GetBool("Graphics", "RTShadowsAllLights", false);
+	mbRTReflections =	gpBase->mpMainConfig->GetBool("Graphics", "RTReflections", false);
+	mlRTQuality =		gpBase->mpMainConfig->GetInt("Graphics", "RTQuality", 1);
+	if(mlRTQuality < 0) mlRTQuality = 0;
+	if(mlRTQuality > 2) mlRTQuality = 2;
 
 	// SSAO
 	mbSSAOActive =		gpBase->mpMainConfig->GetBool("Graphics","SSAOActive", true);
@@ -184,6 +193,14 @@ void cLuxConfigHandler::SaveMainConfig()
 	gpBase->mpMainConfig->SetBool("Graphics", "ParallaxEnabled", mbParallaxEnabled);
 
 	gpBase->mpMainConfig->SetBool("Graphics", "EdgeSmooth", mbEdgeSmooth);
+
+	gpBase->mpMainConfig->SetBool("Graphics", "UseVulkan", mbUseVulkan);
+	gpBase->mpMainConfig->SetBool("Graphics", "RayTracing", mbRayTracing);
+	gpBase->mpMainConfig->SetBool("Graphics", "RTAmbientOcclusion", mbRTAmbientOcclusion);
+	gpBase->mpMainConfig->SetBool("Graphics", "RTShadows", mbRTShadows);
+	gpBase->mpMainConfig->SetBool("Graphics", "RTShadowsAllLights", mbRTShadowsAllLights);
+	gpBase->mpMainConfig->SetBool("Graphics", "RTReflections", mbRTReflections);
+	gpBase->mpMainConfig->SetInt("Graphics", "RTQuality", mlRTQuality);
 
 	gpBase->mpMainConfig->SetBool("Graphics", "ForceShaderModel3And4Off", mbForceShaderModel3And4Off);
 

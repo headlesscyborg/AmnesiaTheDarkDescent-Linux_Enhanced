@@ -1,5 +1,5 @@
 # Modified 2026 for the unofficial Linux fork - see README.md
-cmake_minimum_required (VERSION 2.8.11)
+cmake_minimum_required (VERSION 3.10)
 project(HPL2)
 
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -77,17 +77,64 @@ set(HPL2_INCLUDES
 
 if(USE_SYSTEM_LIBS AND LINUX)
     # Use system SDL2/OpenAL headers instead of the bundled ones so that
-    # the headers match the libraries being linked.
+    # the headers match the libraries being linked. The engine includes them
+    # as SDL2/SDL.h and AL/al.h, while CMake commonly reports the inner
+    # /usr/include/SDL2 and /usr/include/AL directories. Create versioned
+    # compatibility symlinks in the build tree and put that directory first:
+    # adding /usr/include itself is not reliable because compilers may reorder
+    # or ignore standard system include paths passed with -I.
     find_package(SDL2 REQUIRED)
     find_package(OpenAL REQUIRED)
     if(NOT SDL_INCLUDE_DIR)
         set(SDL_INCLUDE_DIR ${SDL2_INCLUDE_DIRS})
     endif()
+
+    set(SYSTEM_INCLUDE_COMPAT_DIR "${CMAKE_CURRENT_BINARY_DIR}/system_include_compat")
+    file(MAKE_DIRECTORY "${SYSTEM_INCLUDE_COMPAT_DIR}")
+
+    set(SDL2_SYSTEM_HEADER_DIR "")
+    foreach(_dir ${SDL_INCLUDE_DIR} ${SDL2_INCLUDE_DIRS})
+        if(NOT SDL2_SYSTEM_HEADER_DIR)
+            if(EXISTS "${_dir}/SDL.h")
+                set(SDL2_SYSTEM_HEADER_DIR "${_dir}")
+            elseif(EXISTS "${_dir}/SDL2/SDL.h")
+                set(SDL2_SYSTEM_HEADER_DIR "${_dir}/SDL2")
+            endif()
+        endif()
+    endforeach()
+    if(NOT SDL2_SYSTEM_HEADER_DIR)
+        message(FATAL_ERROR "Could not locate system SDL2 headers")
+    endif()
+
+    set(OPENAL_SYSTEM_HEADER_DIR "")
+    foreach(_dir ${OPENAL_INCLUDE_DIR})
+        if(NOT OPENAL_SYSTEM_HEADER_DIR)
+            if(EXISTS "${_dir}/al.h")
+                set(OPENAL_SYSTEM_HEADER_DIR "${_dir}")
+            elseif(EXISTS "${_dir}/AL/al.h")
+                set(OPENAL_SYSTEM_HEADER_DIR "${_dir}/AL")
+            endif()
+        endif()
+    endforeach()
+    if(NOT OPENAL_SYSTEM_HEADER_DIR)
+        message(FATAL_ERROR "Could not locate system OpenAL headers")
+    endif()
+
+    file(REMOVE "${SYSTEM_INCLUDE_COMPAT_DIR}/SDL2" "${SYSTEM_INCLUDE_COMPAT_DIR}/AL")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "${SDL2_SYSTEM_HEADER_DIR}" "${SYSTEM_INCLUDE_COMPAT_DIR}/SDL2"
+        RESULT_VARIABLE _sdl_symlink_result)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "${OPENAL_SYSTEM_HEADER_DIR}" "${SYSTEM_INCLUDE_COMPAT_DIR}/AL"
+        RESULT_VARIABLE _openal_symlink_result)
+    if(NOT _sdl_symlink_result EQUAL 0 OR NOT _openal_symlink_result EQUAL 0)
+        message(FATAL_ERROR "Could not create system SDL2/OpenAL header compatibility symlinks")
+    endif()
+
     # Must come before ../dependencies/include so bundled SDL2/AL headers
     # do not shadow the system ones.
     list(INSERT HPL2_INCLUDES 0
-        PUBLIC ${SDL_INCLUDE_DIR}
-        PUBLIC ${OPENAL_INCLUDE_DIR}
+        PUBLIC ${SYSTEM_INCLUDE_COMPAT_DIR}
     )
 endif()
 
@@ -162,6 +209,14 @@ file(GLOB impl_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     sources/impl/VertexBufferOGL_Array.cpp
     sources/impl/VertexBufferOGL_VBO.cpp
     sources/impl/VertexBufferOpenGL.cpp
+    # Vulkan renderer
+    sources/impl/LowLevelGraphicsVK.cpp
+    sources/impl/LowLevelGraphicsVK_Draw.cpp
+    sources/impl/VKTexture.cpp
+    sources/impl/VKVertexBuffer.cpp
+    sources/impl/VKFrameBuffer.cpp
+    sources/impl/VKGpuProgram.cpp
+    sources/impl/VKRayTracing.cpp
     # SDL
     sources/impl/GamepadSDL.cpp
     sources/impl/GamepadSDL2.cpp
@@ -279,8 +334,23 @@ FindPrebuiltLibrary(GLEW_LIBRARY GLEW)
 FindPrebuiltLibrary(THEORA_LIBRARY theora)
 FindPrebuiltLibrary(DEVIL_LIBRARY IL)
 
+# This legacy codebase links explicitly through OPENGL_gl_LIBRARY.
+set(OpenGL_GL_PREFERENCE LEGACY)
 find_package(OpenGL)
-mark_as_advanced(NEWTON_LIBRARY ANGELSCRIPT_LIBRARY FBX_LIBRARY GLEW_LIBRARY THEORA_LIBRARY DEVIL_LIBRARY)
+
+# Vulkan loader (headers are bundled in dependencies/include) and the
+# shaderc runtime GLSL -> SPIR-V compiler.
+find_library(VULKAN_LIBRARY vulkan)
+find_library(SHADERC_LIBRARY shaderc_shared)
+find_path(SHADERC_INCLUDE_DIR shaderc/shaderc.h)
+if(NOT VULKAN_LIBRARY)
+    message(FATAL_ERROR "Could not find the Vulkan loader library (install vulkan-icd-loader / vulkan-devel)")
+endif()
+if(NOT SHADERC_LIBRARY OR NOT SHADERC_INCLUDE_DIR)
+    message(FATAL_ERROR "Could not find shaderc_shared or shaderc/shaderc.h (install shaderc / shaderc-devel)")
+endif()
+list(APPEND HPL2_INCLUDES PRIVATE ${SHADERC_INCLUDE_DIR})
+mark_as_advanced(NEWTON_LIBRARY ANGELSCRIPT_LIBRARY FBX_LIBRARY GLEW_LIBRARY THEORA_LIBRARY DEVIL_LIBRARY VULKAN_LIBRARY SHADERC_LIBRARY SHADERC_INCLUDE_DIR)
 
 # setup HPL2 compile target
 
@@ -321,6 +391,8 @@ target_link_libraries(HPL2
     ${ANGELSCRIPT_LIBRARY}
     ${OPENGL_gl_LIBRARY} ${OPENGL_glu_LIBRARY}
     ${GLEW_LIBRARY}
+    ${VULKAN_LIBRARY}
+    ${SHADERC_LIBRARY}
     ${THEORA_LIBRARY}
     ${DEVIL_LIBRARY}
     z

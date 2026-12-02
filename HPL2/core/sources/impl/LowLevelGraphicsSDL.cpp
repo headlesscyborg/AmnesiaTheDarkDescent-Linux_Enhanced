@@ -2089,9 +2089,25 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cLowLevelGraphicsSDL::GrowBatchArrays()
+	{
+		mlBatchArraySize *= 2;
+
+		mpVertexArray = (float*)hplRealloc(mpVertexArray, sizeof(float) * mlBatchStride * mlBatchArraySize);
+		mpIndexArray = (unsigned int*)hplRealloc(mpIndexArray, sizeof(unsigned int) * mlBatchArraySize);
+
+		for(int i=0;i<kMaxTextureUnits;i++)
+			mpTexCoordArray[i] = (float*)hplRealloc(mpTexCoordArray[i], sizeof(float) * 3 * mlBatchArraySize);
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cLowLevelGraphicsSDL::AddVertexToBatch(const cVertex *apVtx)
 	{
 		;
+
+		if(mlVertexCount/mlBatchStride >= mlBatchArraySize)
+			GrowBatchArrays();
 
 		//Coord
 		mpVertexArray[mlVertexCount + 0] =	apVtx->pos.x;
@@ -2112,11 +2128,6 @@ namespace hpl {
 		mpVertexArray[mlVertexCount + 12] =	apVtx->norm.z;
 
 		mlVertexCount = mlVertexCount + mlBatchStride;
-
-		if(mlVertexCount/mlBatchStride >= mlBatchArraySize)
-		{
-			//Make the array larger.
-		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -2124,6 +2135,9 @@ namespace hpl {
 	void cLowLevelGraphicsSDL::AddVertexToBatch(const cVertex *apVtx, const cVector3f* avTransform)
 	{
 		;
+
+		if(mlVertexCount/mlBatchStride >= mlBatchArraySize)
+			GrowBatchArrays();
 
 		//Coord
 		mpVertexArray[mlVertexCount + 0] =	apVtx->pos.x+avTransform->x;
@@ -2154,11 +2168,6 @@ namespace hpl {
 		mpVertexArray[mlVertexCount + 12] =	apVtx->norm.z;
 
 		mlVertexCount = mlVertexCount + mlBatchStride;
-
-		if(mlVertexCount/mlBatchStride >= mlBatchArraySize)
-		{
-			//Make the array larger.
-		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -2175,6 +2184,9 @@ namespace hpl {
 		const cColor* apCol,const float& mfW, const float& mfH)
 	{
 		;
+
+		if(mlVertexCount/mlBatchStride >= mlBatchArraySize)
+			GrowBatchArrays();
 
 		//Coord
 		mpVertexArray[mlVertexCount + 0] =	avTransform->x + mfW;
@@ -2194,11 +2206,6 @@ namespace hpl {
 
 
 		mlVertexCount = mlVertexCount + mlBatchStride;
-
-		if(mlVertexCount/mlBatchStride >= mlBatchArraySize)
-		{
-			//Make the array larger.
-		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -2207,6 +2214,9 @@ namespace hpl {
 		const cVector3f& avTex)
 	{
 		;
+
+		if(mlVertexCount/mlBatchStride >= mlBatchArraySize)
+			GrowBatchArrays();
 
 		//Coord
 		mpVertexArray[mlVertexCount + 0] =	avPos.x;
@@ -2235,13 +2245,11 @@ namespace hpl {
 	{
 		;
 
+		if(mlIndexCount>=mlBatchArraySize)
+			GrowBatchArrays();
+
 		mpIndexArray[mlIndexCount] = alIndex;
 		mlIndexCount++;
-
-		if(mlIndexCount>=mlBatchArraySize)
-		{
-			//Make the array larger.
-		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -2249,6 +2257,9 @@ namespace hpl {
 	void cLowLevelGraphicsSDL::AddTexCoordToBatch(unsigned int alUnit,const cVector3f *apCoord)
 	{
 		;
+
+		if(mlTexCoordArrayCount[alUnit]/3 >= mlBatchArraySize)
+			GrowBatchArrays();
 
 		unsigned int lCount = mlTexCoordArrayCount[alUnit];
 

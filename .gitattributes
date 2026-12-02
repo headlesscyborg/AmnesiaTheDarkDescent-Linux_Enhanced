@@ -1,0 +1,4 @@
+# These vendored upstream trees use CRLF line endings. Treat CR at end of
+# line as part of the terminator so small patches do not fail diff checks.
+HPL2/dependencies/OALWrapper/** whitespace=cr-at-eol
+HPL2/dependencies/sources/angelscript/** whitespace=cr-at-eol

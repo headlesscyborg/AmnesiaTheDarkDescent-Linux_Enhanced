@@ -75,6 +75,14 @@ public:
 	bool mbRefraction;
 	bool mbShadowsActive;
 
+	bool mbUseVulkan;
+	bool mbRayTracing;
+	bool mbRTAmbientOcclusion;
+	bool mbRTShadows;
+	bool mbRTShadowsAllLights;
+	bool mbRTReflections;
+	int mlRTQuality; //0=low, 1=medium, 2=high
+
 	bool mbForceShaderModel3And4Off;
 
 	bool mbFastPhysicsLoad;

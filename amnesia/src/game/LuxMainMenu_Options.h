@@ -57,6 +57,7 @@ private:
 
 	void AddGameOptions(cWidgetTab* apTab);
 	void AddGraphicsOptions(cWidgetTab* apTab);
+	void AddRTOptions(cWidgetTab* apTab);
 	void AddInputOptions(cWidgetTab* apTab);
 	void AddSoundOptions(cWidgetTab* apTab);
 
@@ -64,6 +65,7 @@ private:
 	void AddAdvancedGfxOptions(cWidgetDummy* apDummy);
 
 	void SetInputValues(cResourceVarsObject& pObj);
+	void UpdateRTStatusLabel();
 
 	void SetUpInput(cWidgetLabel* apLabel, iWidget* apInput, bool abNeedsRestart, const tWString& asMessage);
 	cLuxOption_ExtData* AddOptionData(bool abNeedsRestart, const tWString& asMessage);
@@ -127,6 +129,7 @@ private:
 
 	cWidgetTab *mpTabGame;
 	cWidgetTab *mpTabGraphics;
+	cWidgetTab *mpTabRayTracing;
 	cWidgetTab *mpTabInput;
 	cWidgetTab *mpTabSound;
 
@@ -165,6 +168,16 @@ private:
 
 	cWidgetCheckBox *mpChBWorldReflection;
 	cWidgetCheckBox *mpChBRefraction;
+	cWidgetComboBox *mpCBGraphicsAPI;
+
+	// Ray tracing tab
+	cWidgetCheckBox *mpChBRayTracing;
+	cWidgetCheckBox *mpChBRTAmbientOcclusion;
+	cWidgetCheckBox *mpChBRTShadows;
+	cWidgetCheckBox *mpChBRTShadowsAllLights;
+	cWidgetCheckBox *mpChBRTReflections;
+	cWidgetComboBox *mpCBRTQuality;
+	cWidgetLabel *mpLRTStatus;
 
 	cWidgetComboBox *mpCBAnisotropy;
 	cWidgetCheckBox *mpChBParallax;
@@ -261,7 +274,10 @@ private:
 	kGuiCallbackDeclarationEnd(Option_OnMouseOver);
 	
 	bool Option_OnChangeValue(iWidget* apWidget, const cGuiMessageData& aData);
-	kGuiCallbackDeclarationEnd(Option_OnChangeValue);	
+	kGuiCallbackDeclarationEnd(Option_OnChangeValue);
+
+	bool RTStatus_OnChange(iWidget* apWidget, const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(RTStatus_OnChange);
 
 	bool GammaSlider_OnMove(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(GammaSlider_OnMove);

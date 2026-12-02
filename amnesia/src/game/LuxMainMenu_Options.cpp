@@ -224,10 +224,12 @@ void cLuxMainMenu_Options::CreateMainGui()
 	mpTabGame = pTabFrame->AddTab(kTranslate("MainMenu","OptionsGame"));
 	mpTabInput = pTabFrame->AddTab(kTranslate("MainMenu","OptionsInput"));
 	mpTabGraphics = NULL;
+	mpTabRayTracing = NULL;
 	mpTabSound = NULL;
 #else
 	mpTabGame = pTabFrame->AddTab(kTranslate("MainMenu","OptionsGame"));
 	mpTabGraphics = pTabFrame->AddTab(kTranslate("MainMenu","OptionsGraphics"));
+	mpTabRayTracing = pTabFrame->AddTab(_W("Ray Tracing"));
 	mpTabInput = pTabFrame->AddTab(kTranslate("MainMenu","OptionsInput"));
 	mpTabSound = pTabFrame->AddTab(kTranslate("MainMenu","OptionsSound"));
 #endif
@@ -260,6 +262,7 @@ void cLuxMainMenu_Options::CreateMainGui()
 
 #ifndef USE_ONLIVE
 	AddGraphicsOptions(mpTabGraphics);
+	AddRTOptions(mpTabRayTracing);
 	AddSoundOptions(mpTabSound);
 #endif
 	AddGameOptions(mpTabGame);
@@ -575,6 +578,26 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 	cWidgetLabel* pLabel = NULL;
 
 	cVector2f vGroupSize = cVector2f(520, 70);
+
+	////////////////////////////
+	// Renderer
+	{
+		cWidgetGroup *pRGroup = mpGuiSet->CreateWidgetGroup(vPos, vGroupSize, _W("Renderer"), pMainFrame);
+		float fBorderSize = 15;
+		cVector3f vPosInGroup = cVector3f(fBorderSize, fBorderSize, 0.1f);
+
+		///////////////////////////
+		// Graphics API
+		pLabel = mpGuiSet->CreateWidgetLabel(vPosInGroup, -1, _W("Graphics API"), pRGroup);
+		mpCBGraphicsAPI = mpGuiSet->CreateWidgetComboBox(cVector3f(0,pLabel->GetSize().y+5,0), cVector2f(120,25), _W(""), pLabel);
+		SetUpInput(pLabel, mpCBGraphicsAPI, true, _W("Rendering backend to use. Vulkan requires a GPU with Vulkan support."));
+		mpCBGraphicsAPI->AddCallback(eGuiMessage_SelectionChange, this, kGuiCallback(RTStatus_OnChange));
+
+		mpCBGraphicsAPI->AddItem(_W("OpenGL"));
+		mpCBGraphicsAPI->AddItem(_W("Vulkan"));
+	}
+
+	vPos.y += vGroupSize.y + 10;
 
 	////////////////////////////
 	// Texture
@@ -894,7 +917,123 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 		mpChBWorldReflection->SetFocusNavigation(eUIArrow_Down, mpChBRefraction);
 
 		mpChBRefraction->SetFocusNavigation(eUIArrow_Up, mpChEdgeSmooth);
+		mpChBRefraction->SetFocusNavigation(eUIArrow_Right, mpChBWorldReflection);
 	}
+
+	{
+		mpCBGraphicsAPI->SetFocusNavigation(eUIArrow_Down, mpCBTextureFilter);
+
+		mpCBTextureFilter->SetFocusNavigation(eUIArrow_Up, mpCBGraphicsAPI);
+		mpCBAnisotropy->SetFocusNavigation(eUIArrow_Up, mpCBGraphicsAPI);
+	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::AddRTOptions(cWidgetTab* apTab)
+{
+	float fBorderSize = 15;
+	cVector3f vPos(fBorderSize, 6 + fBorderSize + 10, 0.1f);
+
+	cWidgetLabel* pLabel = NULL;
+
+	///////////////////////////////
+	// Master checkbox
+	mpChBRayTracing = mpGuiSet->CreateWidgetCheckBox(vPos, 0, _W("Ray Tracing"), apTab);
+	SetUpInput(NULL, mpChBRayTracing, true, _W("Enables hardware ray tracing effects. Requires the Vulkan renderer and a GPU with ray tracing support. Takes effect after restart."));
+	mpChBRayTracing->AddCallback(eGuiMessage_CheckChange, this, kGuiCallback(RTStatus_OnChange));
+
+	vPos.y += mpChBRayTracing->GetSize().y + 15;
+
+	///////////////////////////////
+	// Effects group
+	cWidgetGroup *pGroup = mpGuiSet->CreateWidgetGroup(vPos, cVector2f(520, 155), _W("Effects"), apTab);
+	{
+		cVector3f vPosInGroup = cVector3f(fBorderSize, fBorderSize, 0.1f);
+
+		mpChBRTAmbientOcclusion = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, _W("Ambient Occlusion"), pGroup);
+		SetUpInput(NULL, mpChBRTAmbientOcclusion, true, _W("Ray traced ambient occlusion. Darkens creases and contact points. Takes effect after restart if SSAO is off."));
+
+		vPosInGroup.y += mpChBRTAmbientOcclusion->GetSize().y + 10;
+
+		mpChBRTShadows = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, _W("Shadows"), pGroup);
+		SetUpInput(NULL, mpChBRTShadows, false, _W("Ray traced shadows."));
+		mpChBRTShadows->AddCallback(eGuiMessage_CheckChange, this, kGuiCallback(RTStatus_OnChange));
+
+		vPosInGroup.y += mpChBRTShadows->GetSize().y + 5;
+
+		mpChBRTShadowsAllLights = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, _W("All point lights cast shadows"), pGroup);
+		SetUpInput(NULL, mpChBRTShadowsAllLights, false, _W("Every visible point light casts ray traced shadows, not only those with Cast Shadows enabled."));
+
+		vPosInGroup.y += mpChBRTShadowsAllLights->GetSize().y + 10;
+
+		mpChBRTReflections = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, _W("Reflections"), pGroup);
+		SetUpInput(NULL, mpChBRTReflections, false, _W("Ray traced reflections. Screen space lit surfaces are reflected on glossy materials."));
+	}
+
+	vPos.y += pGroup->GetSize().y + 15;
+
+	///////////////////////////////
+	// Quality
+	pLabel = mpGuiSet->CreateWidgetLabel(vPos, -1, _W("Quality"), apTab);
+	mpCBRTQuality = mpGuiSet->CreateWidgetComboBox(cVector3f(0, pLabel->GetSize().y + 5, 0), cVector2f(120, 25), _W(""), pLabel);
+	SetUpInput(pLabel, mpCBRTQuality, false, _W("Ray tracing quality. Sets the number of rays per pixel."));
+
+	mpCBRTQuality->AddItem(kTranslate("OptionsMenu","Low"));
+	mpCBRTQuality->AddItem(kTranslate("OptionsMenu","Medium"));
+	mpCBRTQuality->AddItem(kTranslate("OptionsMenu","High"));
+
+	vPos.y += pLabel->GetSize().y + mpCBRTQuality->GetSize().y + 15;
+
+	///////////////////////////////
+	// Status
+	mpLRTStatus = mpGuiSet->CreateWidgetLabel(vPos, -1, _W(""), apTab);
+
+	///////////////////////////////
+	// Focus navigation
+	mpChBRayTracing->SetFocusNavigation(eUIArrow_Down, mpChBRTAmbientOcclusion);
+	mpChBRTAmbientOcclusion->SetFocusNavigation(eUIArrow_Up, mpChBRayTracing);
+	mpChBRTAmbientOcclusion->SetFocusNavigation(eUIArrow_Down, mpChBRTShadows);
+	mpChBRTShadows->SetFocusNavigation(eUIArrow_Up, mpChBRTAmbientOcclusion);
+	mpChBRTShadows->SetFocusNavigation(eUIArrow_Down, mpChBRTShadowsAllLights);
+	mpChBRTShadowsAllLights->SetFocusNavigation(eUIArrow_Up, mpChBRTShadows);
+	mpChBRTShadowsAllLights->SetFocusNavigation(eUIArrow_Down, mpChBRTReflections);
+	mpChBRTReflections->SetFocusNavigation(eUIArrow_Up, mpChBRTShadowsAllLights);
+	mpChBRTReflections->SetFocusNavigation(eUIArrow_Down, mpCBRTQuality);
+	mpCBRTQuality->SetFocusNavigation(eUIArrow_Up, mpChBRTReflections);
+
+	apTab->SetUserData(mpCBRTQuality);
+	apTab->GetTabLabel()->SetUserData(mpChBRayTracing);
+
+	UpdateRTStatusLabel();
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::UpdateRTStatusLabel()
+{
+	if(mpLRTStatus==NULL || mpChBRayTracing==NULL) return;
+
+	iLowLevelGraphics *pLLGfx = gpBase->mpEngine->GetGraphics()->GetLowLevel();
+	bool bActive = pLLGfx->GetRayTracingActive();
+	bool bVulkan = iLowLevelGraphics::GetVulkanRequested();
+	bool bSupported = pLLGfx->GetRayTracingSupported();
+	bool bChecked = mpChBRayTracing->IsChecked();
+
+	tWString sStatus;
+	if(bActive)						sStatus = _W("Active");
+	else if(bVulkan==false)			sStatus = _W("Requires Vulkan renderer");
+	else if(bSupported==false)		sStatus = _W("Not supported by GPU");
+	else							sStatus = _W("Restart required");
+	mpLRTStatus->SetText(_W("Status: ") + sStatus);
+
+	//Effect controls can be used when ray tracing is (or will be) usable
+	bool bUsable = bChecked && (bActive || (bVulkan && bSupported));
+	mpChBRTAmbientOcclusion->SetEnabled(bUsable);
+	mpChBRTShadows->SetEnabled(bUsable);
+	mpChBRTShadowsAllLights->SetEnabled(bUsable && mpChBRTShadows->IsChecked());
+	mpChBRTReflections->SetEnabled(bUsable);
+	mpCBRTQuality->SetEnabled(bUsable);
 }
 
 //-----------------------------------------------------------------------
@@ -1240,6 +1379,19 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		{
 			mpChBWorldReflection->SetChecked(aObj.GetVarBool("WorldReflection"), false); 
 			mpChBRefraction->SetChecked(aObj.GetVarBool("Refraction"), false); 
+			mpCBGraphicsAPI->SetSelectedItem(aObj.GetVarBool("UseVulkan")?1:0, true, false);
+		}
+
+		/////////////////////////
+		// Ray tracing
+		{
+			mpChBRayTracing->SetChecked(aObj.GetVarBool("RayTracing"), false);
+			mpChBRTAmbientOcclusion->SetChecked(aObj.GetVarBool("RTAmbientOcclusion"), false);
+			mpChBRTShadows->SetChecked(aObj.GetVarBool("RTShadows"), false);
+			mpChBRTShadowsAllLights->SetChecked(aObj.GetVarBool("RTShadowsAllLights"), false);
+			mpChBRTReflections->SetChecked(aObj.GetVarBool("RTReflections"), false);
+			mpCBRTQuality->SetSelectedItem(aObj.GetVarInt("RTQuality"), true, false);
+			UpdateRTStatusLabel();
 		}
 
 		/////////////////////////
@@ -1466,6 +1618,23 @@ void cLuxMainMenu_Options::ApplyChanges()
 		// Water
 		pCfgHdr->mbWorldReflection = mpChBWorldReflection->IsChecked();
 		pCfgHdr->mbRefraction = mpChBRefraction->IsChecked();
+
+		// Renderer backend (applies on next start) and ray tracing
+		pCfgHdr->mbUseVulkan = mpCBGraphicsAPI->GetSelectedItem()==1;
+		pCfgHdr->mbRayTracing = mpChBRayTracing->IsChecked();
+		pGfx->GetLowLevel()->SetRayTracingActive(pCfgHdr->mbRayTracing);
+
+		// Ray tracing effects (apply live)
+		pCfgHdr->mbRTAmbientOcclusion = mpChBRTAmbientOcclusion->IsChecked();
+		pCfgHdr->mbRTShadows = mpChBRTShadows->IsChecked();
+		pCfgHdr->mbRTShadowsAllLights = mpChBRTShadowsAllLights->IsChecked();
+		pCfgHdr->mbRTReflections = mpChBRTReflections->IsChecked();
+		pCfgHdr->mlRTQuality = mpCBRTQuality->GetSelectedItem();
+		cRendererDeferred::SetRTAmbientOcclusion(pCfgHdr->mbRTAmbientOcclusion);
+		cRendererDeferred::SetRTShadows(pCfgHdr->mbRTShadows);
+		cRendererDeferred::SetRTShadowsAllLights(pCfgHdr->mbRTShadowsAllLights);
+		cRendererDeferred::SetRTReflections(pCfgHdr->mbRTReflections);
+		cRendererDeferred::SetRTQuality(pCfgHdr->mlRTQuality);
 
 		//Update the viewport stuff
 		gpBase->mpMapHandler->UpdateViewportRenderProperties();
@@ -1774,7 +1943,17 @@ void cLuxMainMenu_Options::DumpInitialValues(cResourceVarsObject &aObj)
 		// Water
 		aObj.AddVarBool("WorldReflection", gpBase->mpConfigHandler->mbWorldReflection);
 		aObj.AddVarBool("Refraction", gpBase->mpConfigHandler->mbRefraction);
-		
+		aObj.AddVarBool("RayTracing", gpBase->mpConfigHandler->mbRayTracing);
+		aObj.AddVarBool("UseVulkan", gpBase->mpConfigHandler->mbUseVulkan);
+
+		/////////////////////////
+		// Ray tracing
+		aObj.AddVarBool("RTAmbientOcclusion", gpBase->mpConfigHandler->mbRTAmbientOcclusion);
+		aObj.AddVarBool("RTShadows", gpBase->mpConfigHandler->mbRTShadows);
+		aObj.AddVarBool("RTShadowsAllLights", gpBase->mpConfigHandler->mbRTShadowsAllLights);
+		aObj.AddVarBool("RTReflections", gpBase->mpConfigHandler->mbRTReflections);
+		aObj.AddVarInt("RTQuality", gpBase->mpConfigHandler->mlRTQuality);
+
 		/////////////////////////
 		// SSAO
 		aObj.AddVarBool("SSAOActive", gpBase->mpConfigHandler->mbSSAOActive);
@@ -1869,7 +2048,17 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 		// Water
 		aObj.AddVarBool("WorldReflection", mpChBWorldReflection->IsChecked());
 		aObj.AddVarBool("Refraction", mpChBRefraction->IsChecked());
-		
+		aObj.AddVarBool("RayTracing", mpChBRayTracing->IsChecked());
+		aObj.AddVarBool("UseVulkan", mpCBGraphicsAPI->GetSelectedItem()==1);
+
+		/////////////////////////
+		// Ray tracing
+		aObj.AddVarBool("RTAmbientOcclusion", mpChBRTAmbientOcclusion->IsChecked());
+		aObj.AddVarBool("RTShadows", mpChBRTShadows->IsChecked());
+		aObj.AddVarBool("RTShadowsAllLights", mpChBRTShadowsAllLights->IsChecked());
+		aObj.AddVarBool("RTReflections", mpChBRTReflections->IsChecked());
+		aObj.AddVarInt("RTQuality", mpCBRTQuality->GetSelectedItem());
+
 		/////////////////////////
 		// SSAO
 		aObj.AddVarBool("SSAOActive", mpChBSSAO->IsChecked());
@@ -2037,6 +2226,15 @@ bool cLuxMainMenu_Options::Option_OnChangeValue(iWidget* apWidget, const cGuiMes
 	return true;
 }
 kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, Option_OnChangeValue);
+
+//-----------------------------------------------------------------------
+
+bool cLuxMainMenu_Options::RTStatus_OnChange(iWidget* apWidget, const cGuiMessageData& aData)
+{
+	UpdateRTStatusLabel();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, RTStatus_OnChange);
 
 //-----------------------------------------------------------------------
 

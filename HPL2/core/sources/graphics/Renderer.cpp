@@ -18,6 +18,8 @@
  * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <stdlib.h>
+
 #include "graphics/Renderer.h"
 
 #include "math/Math.h"
@@ -120,7 +122,7 @@ namespace hpl {
 		////////////////////////
 		// Set up General Variables
 		mbIsReflection = abIsReflection;
-		mbLog = false;
+		mbLog = getenv("HPL_RENDERER_LOG") ? true : false;
 
 		mClearColor = cColor(0,0);
 
@@ -1961,7 +1963,7 @@ namespace hpl {
 		SetChannelMode(eMaterialChannelMode_None);
 
 		SetTextureRange(NULL,0);
-		SetProgram(NULL);
+		SetProgram(mpDepthOnlyProgram);
 
 		///////////////////////////////////
 		// Render the queries

@@ -299,9 +299,57 @@ namespace hpl {
 
 		static void SetForceShaderModel3And4Off(bool abX){ mbForceShaderModel3And4Off = abX;}
 		static bool GetForceShaderModel3And4Off(){	return mbForceShaderModel3And4Off;}
-	
+
+		// Vulkan backend request, read when the low level graphics object is
+		// created. When set, a Vulkan implementation is used instead of OpenGL.
+		static void SetVulkanRequested(bool abX){ mbVulkanRequested = abX; }
+		static bool GetVulkanRequested(){ return mbVulkanRequested; }
+
+		// Ray tracing request, read when the device is created. Backends that
+		// support ray tracing enable the needed extensions when set.
+		static void SetRayTracingRequested(bool abX){ mbRayTracingRequested = abX; }
+		static bool GetRayTracingRequested(){ return mbRayTracingRequested; }
+
+		// Runtime toggle. Backends without ray tracing support no-op.
+		virtual void SetRayTracingActive(bool abX){}
+		virtual bool GetRayTracingActive(){ return false; }
+		virtual bool GetRayTracingSupported(){ return false; }
+
+		// Renderer driven ray tracing. The renderer calls RT_BeginScene for
+		// the frame's main view, adds world space geometry with RT_AddInstance
+		// (NULL matrix = identity) and runs effects with the RT_Render* calls.
+		// The scene acceleration structure is built lazily on the first
+		// RT_Render* call after RT_BeginScene. Default implementations are
+		// no-ops so backends without ray tracing need no changes.
+		virtual void RT_BeginScene(const cMatrixf &aViewMtx, const cMatrixf &aProjMtx, float afFarPlane){}
+		virtual void RT_AddInstance(iVertexBuffer *apVB, const cMatrixf *apWorldMtx, bool abShadowCaster=true){}
+		virtual bool RT_RenderAO(	iFrameBuffer *apTarget, iTexture *apNormalTex, iTexture *apDepthTex,
+									const cVector2l &avTargetSize, float afRadius, float afIntensity, int alRays){ return false; }
+		// Renders the ray traced shadow mask of one light into a full screen
+		// single channel texture. Only pixels inside aClipRect (top-left
+		// screen coordinates) are computed; the rest are set to 1 (lit).
+		// afLightRadius is the light's influence radius, afSourceRadius the
+		// light source size used for penumbra.
+		virtual bool RT_RenderShadowMask(	iFrameBuffer *apTarget, iTexture *apNormalTex, iTexture *apDepthTex,
+											const cVector2l &avTargetSize, const cRect2l &aClipRect,
+											const cVector3f &avLightPosWorld, float afLightRadius,
+											float afSourceRadius, int alRays){ return false; }
+		// Hybrid reflections: traces reflection rays in world space and
+		// shades hits by reprojecting them into apSceneColorTex (a copy of
+		// the accumulation buffer). The result is blended additively into
+		// apTarget. apSpecTex is the gbuffer texture holding spec
+		// intensity/power in alpha when the backend needs it (NULL
+		// allowed; the VK backend reads spec from the bound gbuffer
+		// textures instead).
+		virtual bool RT_RenderReflections(	iFrameBuffer *apTarget, iTexture *apNormalTex, iTexture *apDepthTex,
+											iTexture *apSpecTex, iTexture *apSceneColorTex,
+											const cVector2l &avTargetSize, float afIntensity,
+											float afMaxDistance, int alRays){ return false; }
+
 	protected:
 		static bool mbForceShaderModel3And4Off;
+		static bool mbVulkanRequested;
+		static bool mbRayTracingRequested;
 	};
 };
 #endif // HPL_LOWLEVELGRAPHICS_H

@@ -1,5 +1,5 @@
 # Modified 2026 for the unofficial Linux fork - see README.md
-cmake_minimum_required (VERSION 2.8.11)
+cmake_minimum_required (VERSION 3.10)
 project(Lux)
 
 set(EXECUTABLE_OUTPUT_PATH ${CMAKE_CURRENT_BINARY_DIR})

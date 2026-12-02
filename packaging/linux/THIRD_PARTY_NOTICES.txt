@@ -1,0 +1,38 @@
+Third-party runtime notices
+===========================
+
+This package contains unmodified or stripped copies of the following
+open-source runtime libraries, needed to run the unofficial Linux build:
+
+- SDL2-compatible SDL2 library and SDL3 (zlib license)
+- OpenAL Soft (GNU LGPL 2.1 or later)
+- libogg, libvorbis and libtheora (BSD-style licenses)
+- Vulkan-Loader (Apache License 2.0)
+- shaderc (Apache License 2.0)
+- glslang (see the upstream glslang license)
+- SPIRV-Tools (Apache License 2.0)
+- DevIL image library (GNU LGPL)
+- GLU and libglvnd OpenGL dispatch libraries (MIT/BSD-style licenses)
+- zlib (zlib license)
+- GCC runtime libraries (GCC Runtime Library Exception)
+
+License texts and upstream license files are included in this licenses/
+directory when they are available on the build system or in the source tree.
+Because Linux distributions do not package all license files consistently,
+consult the corresponding upstream projects for the complete authoritative
+license texts:
+
+- SDL: https://www.libsdl.org/
+- OpenAL Soft: https://openal-soft.org/
+- Xiph.Org libraries: https://xiph.org/
+- Vulkan-Loader: https://github.com/KhronosGroup/Vulkan-Loader
+- shaderc: https://github.com/google/shaderc
+- glslang: https://github.com/KhronosGroup/glslang
+- SPIRV-Tools: https://github.com/KhronosGroup/SPIRV-Tools
+- DevIL: https://github.com/DentonW/DevIL
+- libglvnd: https://github.com/NVIDIA/libglvnd
+- zlib: https://zlib.net/
+- GCC runtime libraries: https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html
+
+These notices apply only to the third-party runtime libraries. The Amnesia
+game data is proprietary to Frictional Games and is not included.

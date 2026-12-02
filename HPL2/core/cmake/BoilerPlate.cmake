@@ -2,7 +2,11 @@
 ### setup options
 option(FULL_WARNINGS "Enable full warnings" OFF)
 option(FORCE32 "Force a 32bit compile on 64bit" OFF)
-option(USE_SYSTEM_LIBS "Link against system SDL2/OpenAL/GLEW instead of the bundled ones" OFF)
+# The Vulkan renderer needs a SDL2 with SDL_vulkan (2.0.6+), the bundled one is too old.
+option(USE_SYSTEM_LIBS "Link against system SDL2/OpenAL instead of the bundled ones" ON)
+if(NOT USE_SYSTEM_LIBS)
+    message(FATAL_ERROR "The Vulkan renderer requires USE_SYSTEM_LIBS=ON (system SDL2 >= 2.0.6)")
+endif()
 
 # this adds the build directory to the include path automatically
 set(CMAKE_INCLUDE_CURRENT_DIR ON)

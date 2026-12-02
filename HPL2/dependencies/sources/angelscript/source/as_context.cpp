@@ -2001,7 +2001,7 @@ void asCContext::ExecuteNext()
 			regs.stackPointer = l_sp;
 			regs.stackFramePointer = l_fp;
 
-			int funcID = engine->importedFunctions[i&0xFFFF]->boundFunctionId;
+			int funcID = engine->importedFunctions[i&~FUNC_IMPORTED]->boundFunctionId;
 			if( funcID == -1 )
 			{
 				SetInternalException(TXT_UNBOUND_FUNCTION);

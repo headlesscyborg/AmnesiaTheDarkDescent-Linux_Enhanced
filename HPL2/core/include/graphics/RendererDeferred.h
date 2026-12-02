@@ -42,6 +42,7 @@ namespace hpl {
 	class iTexture;
 	class iLight;
 	class cSubMeshEntity;
+	class iRenderableContainerNode;
 	
 	//---------------------------------------------
 
@@ -104,7 +105,7 @@ namespace hpl {
 	class cDeferredLight
 	{
 	public:
-		cDeferredLight() : mpShadowTexture(NULL), mbCastShadows(false){}
+		cDeferredLight() : mpShadowTexture(NULL), mbCastShadows(false), mbRTShadow(false){}
 
 		iLight *mpLight;
 		cRect2l mClipRect;
@@ -117,6 +118,7 @@ namespace hpl {
 		iTexture *mpShadowTexture;
 		bool mbCastShadows;
 		eShadowMapResolution mShadowResolution;
+		bool mbRTShadow;	//shadow mask comes from ray tracing, no shadow map
 	};
 
 	//---------------------------------------------
@@ -172,6 +174,22 @@ namespace hpl {
 		static eDeferredSSAO GetSSAOType() {return mSSAOType;}
 		static float GetSSAODepthDiffMul(){ return mfSSAODepthDiffMul;}
 		static float GetSSAOSkipEdgeLimit(){ return mfSSAOSkipEdgeLimit;}
+
+		// Ray tracing effects. Only have an effect on backends with
+		// GetRayTracingActive()==true.
+		static void SetRTAmbientOcclusion(bool abX){ mbRTAmbientOcclusion = abX;}
+		static void SetRTShadows(bool abX){ mbRTShadows = abX;}
+		static void SetRTShadowsAllLights(bool abX){ mbRTShadowsAllLights = abX;}
+		static void SetRTReflections(bool abX){ mbRTReflections = abX;}
+		static void SetRTQuality(int alX){ mlRTQuality = alX < 0 ? 0 : (alX > 2 ? 2 : alX);}
+		static bool GetRTAmbientOcclusion(){ return mbRTAmbientOcclusion;}
+		static bool GetRTShadows(){ return mbRTShadows;}
+		static bool GetRTShadowsAllLights(){ return mbRTShadowsAllLights;}
+		static bool GetRTReflections(){ return mbRTReflections;}
+		static int GetRTQuality(){ return mlRTQuality;}
+		static int GetRTAORayCount(){ const int vRays[3] = {4, 8, 16}; return vRays[mlRTQuality];}
+		static int GetRTShadowRayCount(){ const int vRays[3] = {1, 2, 4}; return vRays[mlRTQuality];}
+		static int GetRTReflectionRayCount(){ const int vRays[3] = {1, 2, 4}; return vRays[mlRTQuality];}
 		
 		static void SetEdgeSmoothLoaded(bool abX){ mbEdgeSmoothLoaded = abX;}
 		static bool GetEdgeSmoothLoaded(){ return mbEdgeSmoothLoaded;}
@@ -233,6 +251,12 @@ namespace hpl {
 		////////////////
 		//Misc Helpers
 		void RenderLightShadowMap(cDeferredLight* apLightData);
+		void RenderLightRTShadow(cDeferredLight* apLightData);
+		bool EnsureRTShadowMaskBuffer();
+		bool EnsureRTSceneColorTexture();
+		void CollectRTShadowCasters(tRenderableSet &aAddedObjects);
+		void GetRTShadowCastersInSphere(	iRenderableContainerNode *apNode, const cVector3f &avLightPos,
+											float afRadius, tRenderableVec &avCasters);
 		void SetupLightProgramVariables(iGpuProgram *apProgram, cDeferredLight* apLightData);
 		iGpuProgram* SetupProgramAndTextures(cDeferredLight* apLightData, tFlag alExtraFlags);
 		iVertexBuffer* GetLightShape(iLight *apLight, eDeferredShapeQuality aQuality);
@@ -304,6 +328,13 @@ namespace hpl {
 		iFrameBuffer *mpSSAOBlurBuffer;
 		iFrameBuffer *mpEdgeSmooth_LinearDepthBuffer;
 
+		//Full screen ray traced shadow mask, written per shadowed light
+		iTexture *mpRTShadowMaskTexture;
+		iFrameBuffer *mpRTShadowMaskBuffer;
+
+		//Screen sized copy of the accumulation buffer for RT reflections
+		iTexture *mpRTSceneColorTexture;
+
 		iGpuProgram *mpUnpackDepthProgram;
 		iGpuProgram *mpSSAOBlurProgram[2];
 		iGpuProgram *mpSSAORenderProgram;
@@ -335,6 +366,12 @@ namespace hpl {
 		static float mfSSAOSkipEdgeLimit;
 		static eDeferredSSAO mSSAOType;
 		static int mlSSAOBufferSizeDiv;
+
+		static bool mbRTAmbientOcclusion;
+		static bool mbRTShadows;
+		static bool mbRTShadowsAllLights;
+		static bool mbRTReflections;
+		static int mlRTQuality;
 
 		static bool mbEdgeSmoothLoaded;
 		static bool mbEnableParallax;
