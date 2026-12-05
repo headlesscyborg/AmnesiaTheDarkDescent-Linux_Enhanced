@@ -66,6 +66,14 @@ Linux/Vulkan fork and the original Frictional Games source release
 - Rebuilt the bundled Angelscript library from the patched sources and removed
   the separate ad-hoc `libangelscript_patched.a` binary.
 
+### Custom stories and Workshop
+
+- Fixed detection of full-conversion Workshop items whose start map is only
+  defined through the conversion init config or resolved through resource
+  directories, matching the Amnesia 1.5 custom-story menu behavior.
+- Fixed reading `ShowLocalCustomStoriesOnly` from the documented `Variables`
+  section of `main_init.cfg`.
+
 ### Build system
 
 - Raised the CMake minimum to 3.10 in the affected projects for compatibility

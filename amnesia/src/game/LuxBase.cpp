@@ -250,15 +250,6 @@ bool cLuxCustomStorySettings::CreateFromPath(const tWString& asPath)
 		msStartMap = pCustomStoryCfg->GetString("Main", "StartMap", "");
 		msStartPos = pCustomStoryCfg->GetString("Main", "StartPos", "");
 
-		tWString sStartMapPath = cString::To16Char(msMapsFolder) + cString::To16Char(msStartMap);
-
-		if(msStartMap=="" || 
-			cPlatform::FileExists(sStartMapPath)==false)
-		{
-			sErrorMsg = "could not find start map";
-			bValid = false;
-		}
-
 		msName = cString::To16Char(pCustomStoryCfg->GetString("Main", "Name", ""));
 		if(msName==_W(""))
 			msName = kTranslate("CustomStory", "NoName");
@@ -304,8 +295,21 @@ bool cLuxCustomStorySettings::CreateFromPath(const tWString& asPath)
 			else
 			{
 				Log("Error loading custom story init cfg file \"%ls\"\n", sInitFilePath.c_str());
+				sErrorMsg = "could not find or load init cfg file";
+				bValid = false;
 			}
 			hplDelete(pStoryInitCfg);
+		}
+
+		if(msInitCfgFile == "")
+		{
+			tWString sStartMapPath = cString::To16Char(msMapsFolder) + cString::To16Char(msStartMap);
+			if(msStartMap=="" ||
+				cPlatform::FileExists(sStartMapPath)==false)
+			{
+				sErrorMsg = "could not find start map";
+				bValid = false;
+			}
 		}
 	}
 	else
@@ -936,7 +940,7 @@ bool cLuxBase::InitApp()
 	msModsPath = pInitCfg->GetString("Directories", "ModsPath", "mods");
 	// Explicit Steam Workshop content dir override; empty = auto-detect Steam libraries
 	msWorkshopPath = pInitCfg->GetString("Directories", "WorkshopPath", "");
-	mbShowLocalCustomStoriesOnly = pInitCfg->GetBool("Main", "ShowLocalCustomStoriesOnly", false);
+	mbShowLocalCustomStoriesOnly = pInitCfg->GetBool("Variables", "ShowLocalCustomStoriesOnly", false);
 
 	//Various variables
 	msGameName = pInitCfg->GetString("Variables","GameName","");
